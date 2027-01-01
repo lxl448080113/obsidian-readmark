@@ -1,7 +1,7 @@
 // ReadMark plugin integration
 const { Plugin, MarkdownView, Notice } = require("obsidian");
 
-const { ItemView, Modal, setIcon } = require("obsidian");
+const { ItemView, Modal, setIcon, PluginSettingTab } = require("obsidian");
 const PANEL = "readmark-panel";
 function ui(root, tag, cls, label) {
   const x = root.ownerDocument.createElement(tag);
@@ -23,26 +23,33 @@ function icon(root, name, title, act) {
   };
   return el;
 }
-const PALETTE = {
-  red: ["红色", "#ea625e"],
-  orange: ["橙色", "#f59a40"],
-  yellow: ["黄色", "#efbe32"],
-  green: ["绿色", "#42b883"],
-  blue: ["蓝色", "#528eef"],
-  purple: ["紫色", "#996be8"],
-  pink: ["粉色", "#e978ad"],
-};
 // A single picker for the floating composer and sidebar dialog.
 // The chosen color is draft state until an explicit save.
 function composer(
   root,
-  { color = "yellow", text = "", save, cancel, onColor, modal = false },
+  {
+    colors = DEFAULT_COLORS,
+    color = "yellow",
+    text = "",
+    save,
+    cancel,
+    onColor,
+    modal = false,
+  },
 ) {
   const panel = ui(root, "div", "rmk-compose");
   const row = ui(panel, "div", "rmk-picker");
   row.setAttribute("role", "group");
   row.setAttribute("aria-label", "高亮颜色");
-  const buttons = COLORS.map((c) => {
+  const retained = colors.includes(color)
+    ? null
+    : ui(
+        panel,
+        "div",
+        "rmk-retained",
+        "保留原色 · " + PALETTE[color][0] + "，可点选上方颜色更换",
+      );
+  const buttons = colors.map((c) => {
     const btn = ui(row, "button", "readmark-dot readmark-" + c);
     btn.type = "button";
     btn.title = PALETTE[c][0];
@@ -50,6 +57,7 @@ function composer(
     btn.style.setProperty("background", PALETTE[c][1], "important");
     btn.onmousedown = (e) => e.preventDefault();
     btn.onclick = () => {
+      retained?.remove();
       color = c;
       refresh();
       onColor?.(c);
@@ -59,7 +67,7 @@ function composer(
   });
   function refresh() {
     buttons.forEach((btn, i) => {
-      const yes = COLORS[i] === color;
+      const yes = colors[i] === color;
       btn.setAttribute("aria-pressed", String(yes));
       btn.classList.toggle("rmk-chosen", yes);
       btn.textContent = yes ? "✓" : "";
@@ -121,6 +129,7 @@ class CommentDialog extends (Modal || class {}) {
     ui(root, "div", "rmk-snippet rmk-" + r.color, r.quote);
     const input = composer(root, {
       modal: true,
+      colors: host.settings.colors,
       color: r.color,
       text: r.comment,
       cancel: () => this.close(),
@@ -309,6 +318,7 @@ const { Decoration, ViewPlugin } = require("@codemirror/view");
 const { StateEffect } = require("@codemirror/state");
 const redraw = StateEffect.define();
 module.exports = class ReadMark extends Plugin {
+  settings = settingsFrom();
   async revealPanel() {
     let leaf = this.app.workspace.getLeavesOfType(PANEL)[0];
     if (!leaf) {
@@ -418,7 +428,28 @@ module.exports = class ReadMark extends Plugin {
     this.focusId = id;
     this.panel?.focusCard(id, !!id);
   }
+  async persistSettings(next) {
+    const write = this.settingsWrite.then(async () => {
+      const normalized = settingsFrom({
+        ...next,
+        opened: this.settings.opened || next.opened,
+      });
+      await this.saveData(normalized);
+      this.settings = normalized;
+    });
+    this.settingsWrite = write.catch(() => {});
+    return write;
+  }
   async onload() {
+    this.settingsWrite = Promise.resolve();
+    const saved = await this.loadData?.();
+    try {
+      this.settings = settingsFrom(saved);
+    } catch (e) {
+      this.settings = settingsFrom({ opened: true });
+      new Notice("设置读取失败，暂用默认值 · " + e.message);
+    }
+    if (this.addSettingTab) this.addSettingTab(new ReadMarkSettings(this));
     this.books = new Map();
     this.pending = new Map();
     this.timers = new Map();
@@ -443,10 +474,12 @@ module.exports = class ReadMark extends Plugin {
         if (
           !this.stopped &&
           !this.app.workspace.getLeavesOfType(PANEL).length &&
-          !(await this.loadData())
+          !this.settings.opened
         ) {
           await this.revealPanel();
-          await this.saveData({ opened: true });
+          await this.persistSettings({ ...this.settings, opened: true }).catch(
+            (e) => this.warn(e),
+          );
         }
       });
     }
@@ -663,6 +696,7 @@ module.exports = class ReadMark extends Plugin {
           path,
           v.getMode() === "source" ? v.editor.getValue() : text,
           saved,
+          () => this.settings.fields,
         );
         if (this.stopped) return null;
         this.books.set(path, b);
@@ -852,7 +886,7 @@ module.exports = class ReadMark extends Plugin {
     const cancel = () => {
       if (this.bar === bar) this.closeBar();
     };
-    const color = old?.color || "yellow";
+    const color = old?.color ?? this.settings.defaultColor;
     this.draft = {
       win: doc.defaultView,
       view: v,
@@ -865,6 +899,7 @@ module.exports = class ReadMark extends Plugin {
     };
     this.previewDraft(range);
     composer(bar, {
+      colors: this.settings.colors,
       color,
       text: old?.comment || "",
       cancel,

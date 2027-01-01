@@ -5,7 +5,7 @@ if (
   require("./versions.json")[version] !== minAppVersion
 )
   throw Error("Version mismatch");
-const parts = ["anchors", "notes", "plugin"].map((n) =>
-  readFileSync("src/" + n + ".js", "utf8").replace(/\r\n/g, "\n"),
+const parts = ["anchors", "preferences", "notes", "plugin", "settings"].map(
+  (n) => readFileSync("src/" + n + ".js", "utf8").replace(/\r\n/g, "\n"),
 );
 writeFileSync("main.js", '"use strict";\n' + parts.join("\n"));

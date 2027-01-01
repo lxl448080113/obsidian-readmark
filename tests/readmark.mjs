@@ -1249,4 +1249,213 @@ await test("旧版索引已偏移、原文未变时用存储的源码范围还�
   assert.deepEqual(restored.marks()[0].at, edit(restored, "判断", true));
   assert.equal(display(restored, id), "判断");
 });
+const prefs = Function(
+  bundle.split("// ReadMark plugin integration")[0] +
+    "\nreturn {PALETTE,COLORS,settingsFrom,defaultFields,frontmatter};",
+)();
+await test("20 色覆盖临时预览、双视图、侧栏和重新载入", () => {
+  const css = fs.readFileSync("styles.css", "utf8");
+  assert.equal(prefs.COLORS.length, 20);
+  assert.equal(new Set(Object.values(prefs.PALETTE).map((a) => a[1])).size, 20);
+  for (const c of prefs.COLORS) {
+    const b = init("今天的想法"),
+      id = b.mark(edit(b, "想法"), c, "记录");
+    const re = reload(b);
+    assert.equal(re.items[0].color, c);
+    assert.equal(display(re, id), "想法");
+    for (const prefix of ["", "draft-"]) {
+      assert.ok(
+        css.includes(
+          ".cm-content .readmark-" +
+            prefix +
+            c +
+            "{background-color:" +
+            prefs.PALETTE[c][1],
+        ),
+      );
+      assert.ok(
+        css.includes(
+          "::highlight(readmark-" +
+            prefix +
+            c +
+            "){background-color:" +
+            prefs.PALETTE[c][1],
+        ),
+      );
+    }
+    assert.ok(
+      css.includes(".rmk-" + c + "{--rmk-accent:" + prefs.PALETTE[c][1]),
+    );
+  }
+});
+await test("只在第一次写入时应用最新属性，已建文件保留原值", async () => {
+  const fields = prefs.defaultFields(),
+    book = new Book("读书/成长,思考.md", "我想", null, () => fields);
+  const item = book.mark([0, 1], "teal", "");
+  fields[0].value = "{{title}}，别名二";
+  fields[1].name = "日期";
+  fields[2].value = "#想法 读书/思考";
+  fields.push({
+    enabled: true,
+    name: "分组",
+    type: "text",
+    value: "{{folder}} · {{title}} — {{datetime}}",
+  });
+  let saved;
+  await book.save(async (f, o, m) => (saved = m));
+  const head = saved.split("\n---\n")[0];
+  assert.ok(
+    head.includes('  - "成长,思考"') &&
+      head.includes('  - "[[读书/成长,思考]]"'),
+  );
+  assert.ok(
+    head.includes('  - "想法"') &&
+      head.includes("读书/思考") &&
+      head.includes("读书 · 成长,思考"),
+  );
+  assert.match(head, /日期: \d{4}-\d{2}-\d{2}/);
+  fields.length = 0;
+  book.setComment(item, "navy", "新想法");
+  await book.save(async (f, o, m) => (saved = m));
+  assert.equal(saved.split("\n---\n")[0], head);
+  assert.equal(new Book(book.path, book.raw, saved).items[0].color, "navy");
+});
+await test("数字、布尔、日期和换行等特殊文本安全写入", () => {
+  const text = prefs
+    .frontmatter(
+      "甲.md",
+      [
+        ["评分", "number", "4.5"],
+        ["阅读", "checkbox", "false"],
+        ["时间", "datetime", "{{datetime}}"],
+        ["描述", "text", 'a"\n---\nabc: 4'],
+      ].map(([name, type, value]) => ({ name, type, value, enabled: true })),
+    )
+    .join("\n");
+  assert.ok(
+    text.includes("评分: 4.5") &&
+      text.includes("阅读: false") &&
+      text.includes("\\n---\\n"),
+  );
+  assert.match(text, /时间: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
+  assert.deepEqual(prefs.frontmatter("甲.md", []), []);
+});
+await test("拒绝重复名称、未知变量、无效日期及无效属性类型", () => {
+  for (const [name, type, value] of [
+    ["TAGS", "tags", "读书"],
+    ["日期", "date", "2026-02-31"],
+    ["a", "number", "1: a"],
+    ["a", "checkbox", "是"],
+    ["a", "text", "{{oops}}"],
+    ["a", "unknown", ""],
+  ])
+    assert.throws(() =>
+      prefs.settingsFrom({
+        fields: [
+          ...prefs.defaultFields(),
+          { enabled: true, name, type, value },
+        ],
+      }),
+    );
+});
+await test("可见颜色和默认值校验，不污染侧边栏状态", () => {
+  const p = prefs.settingsFrom({
+    opened: true,
+    colors: ["sky", "bad", "sky"],
+    defaultColor: "red",
+  });
+  assert.deepEqual(p.colors, ["sky"]);
+  assert.equal(p.defaultColor, "sky");
+  assert.equal(p.opened, true);
+  assert.equal(prefs.settingsFrom({ colors: [] }).colors.length, 7);
+  assert.equal(prefs.settingsFrom({ colors: prefs.COLORS }).colors.length, 7);
+});
+await test("设置面板限制一到七色、改序、设置默认、持久化及重置", async () => {
+  const { plugin, v, view } = fixture();
+  let tab,
+    storage = { opened: true };
+  plugin.addSettingTab = (t) => (tab = t);
+  plugin.loadData = async () => storage;
+  plugin.saveData = async (s) => (storage = structuredClone(s));
+  await plugin.onload();
+  tab.containerEl = v.document.createElement("div");
+  tab.display();
+  const get = (q) => tab.containerEl.querySelector(q);
+  const pick = (c) => get('[data-color="' + c + '"]').onclick();
+  assert.equal(tab.containerEl.querySelectorAll(".rmk-swatch").length, 20);
+  await pick("sky");
+  assert.equal(plugin.settings.colors.length, 7);
+  for (const c of ["red", "orange", "yellow", "green", "blue", "purple"])
+    await pick(c);
+  await pick("pink");
+  assert.deepEqual(storage.colors, ["pink"]);
+  await pick("sky");
+  await get(".rmk-sky .rmk-default").onclick();
+  await get(".rmk-sky .rmk-arrow").onclick();
+  assert.deepEqual(storage.colors, ["sky", "pink"]);
+  assert.equal(storage.defaultColor, "sky");
+  await plugin.show(view, [80, 90]);
+  assert.equal(plugin.bar.querySelectorAll(".readmark-dot").length, 2);
+  assert.equal(plugin.draft.color, "sky");
+  plugin.closeBar();
+  await get(".rmk-colors .rmk-reset").onclick();
+  assert.equal(storage.colors.length, 7);
+  assert.equal(storage.defaultColor, "yellow");
+  assert.equal(storage.opened, true);
+  plugin.onunload();
+});
+await test("隐藏的旧颜色仍能编辑并保留原色", async () => {
+  const { plugin, view, Dialog, v } = fixture();
+  plugin.loadData = async () => ({ colors: ["teal"] });
+  await plugin.onload();
+  const b = await plugin.open(view);
+  b.mark([1, 3], "orange", "思考");
+  await plugin.commit(b);
+  const dlg = new Dialog(plugin, b, b.items[0]);
+  dlg.contentEl = v.document.createElement("div");
+  dlg.titleEl = v.document.createElement("h1");
+  dlg.close = () => {};
+  dlg.onOpen();
+  assert.equal(dlg.contentEl.querySelectorAll(".readmark-dot").length, 1);
+  assert.ok(dlg.contentEl.querySelector(".rmk-retained"));
+  dlg.contentEl.querySelector("textarea").value = "保留";
+  await dlg.contentEl.querySelector(".rmk-save").onclick();
+  assert.equal(b.items[0].color, "orange");
+  assert.equal(b.items[0].comment, "保留");
+  plugin.onunload();
+});
+await test("新增自定义字段并修改、停用，跨会话设置保留", async () => {
+  const { plugin, v } = fixture();
+  let saved, tab;
+  plugin.addSettingTab = (t) => (tab = t);
+  plugin.saveData = async (d) => {
+    saved = d;
+  };
+  await plugin.onload();
+  tab.containerEl = v.document.createElement("div");
+  tab.display();
+  const get = (q) => tab.containerEl.querySelector(q);
+  await get('[aria-label="添加属性"]').onclick();
+  const name = get('[aria-label="第 5 项属性名"]');
+  name.value = "位置";
+  await name.oninput();
+  const val = get('[aria-label="第 5 项默认值"]');
+  val.value = "{{folder}}";
+  await val.oninput();
+  const off = get(".rmk-enabled");
+  off.checked = false;
+  await off.onchange();
+  assert.equal(saved.fields.length, 5);
+  assert.equal(saved.fields[0].enabled, false);
+  assert.equal(saved.fields[4].value, "{{folder}}");
+  assert.ok(get("pre").textContent.includes("位置"));
+  const another = fixture().plugin;
+  another.loadData = async () => saved;
+  await another.onload();
+  assert.deepEqual(another.settings.fields, saved.fields);
+  another.onunload();
+  await get('[aria-label="删除属性 · 位置"]').onclick();
+  assert.equal(saved.fields.length, 4);
+  plugin.onunload();
+});
 console.log("通过 " + c + " 项，临时模拟库 " + dir);

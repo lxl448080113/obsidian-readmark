@@ -1,27 +1,15 @@
 // ReadMark owns only the delimited section. The text on either side is user content.
-const COLORS = ["red", "orange", "yellow", "green", "blue", "purple", "pink"];
 const INVALID = "无法确认批注文件的格式或来源，未写入";
 const BEGIN = "\n%% readmark:begin:1 ";
 const END = "\n%% readmark:end %%";
 const CHECK = "\n%% readmark:anchor ";
 const COMMENT = "\n\n> [!note] 我的想法\n";
 const jsonLine = (data) => JSON.stringify(data).replaceAll("%", "\\u0025");
-function freshHeader(path) {
+function freshHeader(path, fields = defaultFields()) {
   invariant(!/[\r\n]/.test(path), INVALID);
-  const now = new Date();
-  const day = new Date(now.valueOf() - now.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 10);
   const stem = path.slice(0, -3);
   return [
-    "---",
-    "aliases: []",
-    "created: " + day,
-    "tags: [批注]",
-    "上级概念:",
-    "  - " + JSON.stringify("[[" + stem + "]]"),
-    "---",
-    "",
+    ...frontmatter(path, fields),
     "# " + stem.split("/").pop(),
     "",
     "原文 · [[" + path + "]]",
@@ -173,8 +161,7 @@ function importTrial(text, path) {
   return { prefix, entries: validate(entries), suffix: "\n" };
 }
 function decodeNote(md, path) {
-  if (md === null)
-    return { prefix: freshHeader(path), entries: [], suffix: "\n" };
+  if (md === null) return { prefix: null, entries: [], suffix: "\n" };
   const text = md.replace(/\r\n/g, "\n"),
     head = BEGIN + jsonLine(path) + " %%\n";
   const i = text.indexOf(head),
@@ -193,7 +180,8 @@ function decodeNote(md, path) {
   };
 }
 class Book {
-  constructor(path, raw, md = null) {
+  constructor(path, raw, md = null, fields = defaultFields) {
+    this.fields = fields;
     this.path = path;
     this.raw = raw;
     this.prev = md;
@@ -210,7 +198,7 @@ class Book {
     if (this.prev !== null && this.items === this.persisted) return this.prev;
     const body = validate(this.items).map(renderRecord).join("\n\n---\n\n");
     const text =
-      this.prefix +
+      (this.prefix ?? freshHeader(this.path, this.fields())) +
       BEGIN +
       jsonLine(this.path) +
       " %%\n" +
@@ -281,6 +269,7 @@ class Book {
       md = this.md;
     if (md === this.prev) return;
     await io(this.file, this.prev, md);
+    if (this.prev === null) this.prefix = md.slice(0, md.indexOf(BEGIN));
     this.prev = md;
     this.persisted = pending;
   }

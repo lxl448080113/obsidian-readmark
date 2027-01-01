@@ -7,14 +7,20 @@ Highlight a passage in Obsidian and write down the thought it sparked. ReadMark 
 
 ## Annotate a passage
 
-1. Select text with the mouse in the active Markdown pane. Choose one of seven colors. The selection stays visible while you type.
+1. Select text with the mouse in the active Markdown pane. Choose one of your enabled colors. The selection stays visible while you type.
 2. Add a comment or leave the box empty for a highlight. Press **Enter** to save, **Shift + Enter** for a new line, or **Esc** to cancel.
 3. Open the sidebar from the ribbon or run **ReadMark: 打开批注栏**. Switch between **当前笔记** (current note) and **全部批注** (all annotations). Search by source path, excerpt or comment.
 4. Click a card to jump to its passage. Use the pencil to edit or recolor it. Use the trash icon and confirm to remove an annotation.
 
+## Settings
+
+Open Settings → ReadMark. Pick one to seven of twenty colors, reorder them and select a default. Hiding a color leaves all existing annotations intact. Older builds (0.4.1 or earlier) cannot read annotations using the thirteen new colors. Upgrade the plugin on all devices before using new colors in a shared vault.
+
+Configure the field names, types and values for **new** annotation notes in 笔记属性. The live preview supports title, source link, current date and time, and folder variables. Renaming tags or aliases removes the special behavior of these Obsidian keys. A type controls how the value is written in Markdown. Vault-wide property types remain unchanged.
+
 ## Storage and privacy
 
-Saving the first highlight in `Essay.md` creates `Essay-批注.md` beside it. Its properties include aliases, creation date, the tag 批注 and an 上级概念 link to the source. The sidebar reads these files directly. No index note is needed.
+Saving the first highlight in `Essay.md` creates `Essay-批注.md` beside it. By default, its properties include aliases, creation date, the tag 批注 and an 上级概念 link to the source. The sidebar reads these files directly. No index note is needed.
 
 - Keep the `-批注.md` suffix for annotation files. Add personal notes under 整篇思考. Leave the section between the ReadMark markers to the plugin, including its position data and block IDs.
 - Deleting the annotation file removes its highlights and comments. Saving a new highlight creates a fresh file. Back up both files before moving or renaming the source. Automatic relinking across paths is unsupported.
@@ -36,6 +42,10 @@ Download the plugin ZIP from [GitHub Releases](https://github.com/lxl448080113/o
 从左侧功能区或命令面板打开「打开批注栏」。在「当前笔记」和「全部批注」里，可以按文件名、摘录或想法搜索。点击卡片回到原文，点铅笔修改想法或颜色，点垃圾桶并确认即可移除单条批注。
 
 第一次保存时，行间会在原文旁边创建一篇独立笔记。例如，给 `读书笔记.md` 画线后，会多出 `读书笔记-批注.md`。它通过「上级概念」链接原文。可以在「整篇思考」里自由书写，请保留插件管理区内的定位信息。删除批注文件会丢失其中的批注，下次保存时会重新建一个空白文件并写入新批注。插件只在本地处理笔记，不改写原文。分享或同步文件夹时，请留意批注文件也包含摘录、上下文和个人想法。
+
+**设置**　在「设置 → ReadMark」选择 1 至 7 种常用色，设置默认颜色或用上下箭头排序。配置新批注笔记的属性时，可以修改字段名、类型和默认值，添加自定义属性并预览。旧文件不会因为设置变化而重写。类型只决定写入格式，不会更改全库的属性类型。
+
+**版本兼容**　0.4.1 及更早版本无法读取含新增颜色的批注文件。多设备共用同一库时，请先统一升级，或暂时使用原来的七色。
 
 **安装**　适用 Obsidian 桌面版 1.16.2 及以上。从 [发布页](https://github.com/lxl448080113/obsidian-readmark/releases/latest) 下载插件压缩包，把解压出的三个文件直接放入库内的 `.obsidian/plugins/readmark/`，重新加载 Obsidian 后在「第三方插件」中启用 ReadMark。
 

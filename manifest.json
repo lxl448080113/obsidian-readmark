@@ -1,7 +1,7 @@
 {
   "id": "readmark",
   "name": "ReadMark",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "minAppVersion": "1.16.2",
   "description": "Highlight text and add comments in Reading view and Live Preview. Review annotations in the sidebar and keep them in separate Markdown notes.",
   "author": "lxl448080113",
