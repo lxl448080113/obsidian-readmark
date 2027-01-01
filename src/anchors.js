@@ -4,33 +4,141 @@ const invariant = (ok, message) => {
 };
 function normalized(chars, refs) {
   let text = "",
+    lines = "",
     points = [],
     space = null;
   for (let i = 0; i < chars.length; i++) {
     if (/\s/.test(chars[i])) {
       if (text.length && !space) space = { ref: refs[i] };
+      if (space && (chars[i] === "\n" || refs[i] == null)) space.block = true;
       continue;
     }
     if (space) {
       text += " ";
+      lines += space.block ? "\n" : " ";
       points.push(space.ref);
       space = null;
     }
     text += chars[i];
+    lines += chars[i];
     points.push(refs[i]);
   }
-  return { text, points };
+  return { text, points, lines };
+}
+// Keep Markdown offsets stable. Exclusions apply to the selected range only.
+function exclusions(raw) {
+  // Start at the beginning of the note only. Stop at the first closing line, including empty YAML.
+  const header =
+    /^\uFEFF?---[ \t]*\r?\n(?:(?!---[ \t]*(?:\r?\n|$))[^\n]*\n)*---[ \t]*(?:\r?\n|$)/.exec(
+      raw,
+    );
+  const start = header?.[0].length ?? 0;
+  const spans = start ? [[0, start, "笔记属性"]] : [];
+  const lines = raw.slice(start).split("\n");
+  let pos = start,
+    fence = null,
+    table = false,
+    closing = null;
+  const skip = (a, b, kind) => {
+    if (b > a) spans.push([a, b, kind]);
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\r$/, ""),
+      base = pos;
+    pos += lines[i].length + 1;
+    const end = base + line.length;
+    if (fence) {
+      skip(base, end, "代码块");
+      if (fence.test(line)) fence = null;
+      continue;
+    }
+    if (!closing) {
+      const open = /^ {0,3}(\x60{3,}|~{3,})/.exec(line);
+      if (open) {
+        fence = new RegExp(
+          "^ {0,3}" + open[1][0] + "{" + open[1].length + ",}\\s*$",
+        );
+        skip(base, end, "代码块");
+        table = false;
+        continue;
+      }
+      if (!line.includes("|")) table = false;
+      else if (
+        /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/.test(
+          lines[i + 1] ?? "",
+        ) ||
+        /^\s*\|\s*:?-+:?\s*\|\s*$/.test(lines[i + 1] ?? "")
+      )
+        table = true;
+      if (table) {
+        skip(base, end, "表格");
+        continue;
+      }
+      if (
+        /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(
+          line,
+        )
+      ) {
+        skip(base, end, "分隔线");
+        continue;
+      }
+      if (
+        /^(?: {4}|\t)\S/.test(line) &&
+        !/^(\s*)(?:[-*+]|\d+[.)])\s/.test(line)
+      ) {
+        skip(base, end, "缩进代码块");
+        continue;
+      }
+      if (/^ *>\s*\[!/.test(line)) {
+        skip(base, end, "提示框标题");
+        continue;
+      }
+    }
+    // Never interpret a delimiter inside fenced or inline code as a new block.
+    const token =
+      /\\.|(\x60+)[^\x60]*?\1|!\[\[[^\]]+\]\]|!\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)|%%|\$\$|<!--|<\/?[A-Za-z][^>]*>/g;
+    let cursor = 0;
+    while (cursor < line.length) {
+      if (closing) {
+        const stop = line.indexOf(closing.token, cursor);
+        skip(
+          base + cursor,
+          stop < 0 ? end : base + stop + closing.token.length,
+          closing.kind,
+        );
+        if (stop < 0) break;
+        cursor = stop + closing.token.length;
+        closing = null;
+        continue;
+      }
+      token.lastIndex = cursor;
+      const m = token.exec(line);
+      if (!m) break;
+      cursor = token.lastIndex;
+      const value = m[0];
+      if (value.startsWith("\\") || m[1]) continue;
+      if (value === "%%" || value === "$$" || value === "<!--") {
+        closing = {
+          token: value === "<!--" ? "-->" : value,
+          kind: value === "$$" ? "公式" : "注释",
+        };
+        skip(base + m.index, base + cursor, closing.kind);
+      } else
+        skip(
+          base + m.index,
+          base + cursor,
+          value.startsWith("!") ? "嵌入" : "HTML 标签",
+        );
+    }
+  }
+  return spans;
+}
+function checkRange(p, from, to) {
+  const gap = p.excluded.find(([a, b]) => a < to && b > from);
+  if (gap) throw Error("选区包含" + gap[2] + "，请只选择正文");
 }
 function project(raw) {
-  // A deliberately bounded inline grammar. Refuse unsupported structures.
-  const start =
-    raw.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0].length || 0;
-  invariant(
-    !/^(?:---\s*$|~{3}|\x60{3}| {4}\S|>\s*\[!|\|.*\|)|!\[|%%|\$\$|<\w+[^>]*>/m.test(
-      raw.slice(start),
-    ),
-    "暂不处理代码块、嵌入、表格、公式等复杂内容",
-  );
+  const excluded = exclusions(raw);
   let chars = "",
     refs = [];
   const add = (v, pos) => {
@@ -38,20 +146,32 @@ function project(raw) {
     for (let j = 0; j < v.length; j++) refs.push(pos + j);
   };
   const re =
-    /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]|\[([^\]\n]+)\]\([^()\n]*\)|^(?:#{1,6}|[-+*]|\d+\.|>)\s+|\*\*|~~|==|\x60|__|\\([*_~[\]\\])/gm;
-  let prev = start;
-  re.lastIndex = start;
-  for (const m of raw.matchAll(re)) {
-    add(raw.slice(prev, m.index), prev);
-    if (m[1]) add(m[2] || m[1], m.index + (m[2] ? 3 + m[1].length : 2));
-    if (m[3]) add(m[3], m.index + 1);
-    if (m[4]) add(m[4], m.index + 1);
-    prev = m.index + m[0].length;
+    /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]|\[([^\]\n]+)\]\([^()\n]*\)|^[ \t]*(?:#{1,6}|[-+*]|\d+\.|>)[ \t]+|\*\*|~~|==|\x60|__|\\([*_~[\]\\])/gm;
+  function include(start, end) {
+    let prev = start;
+    const part = raw.slice(start, end);
+    re.lastIndex = 0;
+    for (const m of part.matchAll(re)) {
+      const pos = start + m.index;
+      add(raw.slice(prev, pos), prev);
+      if (m[1]) add(m[2] || m[1], pos + (m[2] ? 3 + m[1].length : 2));
+      if (m[3]) add(m[3], pos + 1);
+      if (m[4]) add(m[4], pos + 1);
+      prev = pos + m[0].length;
+    }
+    add(raw.slice(prev, end), prev);
   }
-  add(raw.slice(prev), prev);
-  return { raw, rev: version(raw), ...normalized(chars, refs) };
+  let prev = 0;
+  for (const [a, b] of excluded) {
+    if (prev < a) include(prev, a);
+    add("\n", a);
+    prev = b;
+  }
+  if (prev < raw.length) include(prev, raw.length);
+  return { raw, rev: version(raw), excluded, ...normalized(chars, refs) };
 }
 function domIndex(root) {
+  const excluded = [];
   let chars = "",
     refs = [];
   function visit(n) {
@@ -67,6 +187,16 @@ function domIndex(root) {
       )
     )
       return;
+    if (
+      n.matches(
+        "pre,table,hr,img,video,audio,iframe,.internal-embed,.external-embed,.math,.math-block,.MathJax,.callout-title,.cm-embed-block",
+      )
+    ) {
+      excluded.push(n);
+      chars += " ";
+      refs.push(null);
+      return;
+    }
     const block = n.matches(
       "p,h1,h2,h3,h4,h5,h6,li,blockquote,br,section,.el-p",
     );
@@ -81,10 +211,32 @@ function domIndex(root) {
     }
   }
   visit(root);
-  return normalized(chars, refs);
+  return { ...normalized(chars, refs), excluded };
 }
-function align(p, d) {
-  invariant(p.text === d.text, "阅读视图尚未完整加载或格式不支持，已暂停定位");
+// If other blocks are rendered differently or virtualized, match only a
+// complete, unique block. A repeated phrase alone cannot identify a passage.
+function mappedIndex(p, d, a, b, reading) {
+  if (p.text === d.text) return [a, b];
+  const src = reading ? d : p,
+    dst = reading ? p : d;
+  const left = src.lines.lastIndexOf("\n", a - 1) + 1;
+  const next = src.lines.indexOf("\n", b);
+  const right = next === -1 ? src.text.length : next;
+  const context = src.text.slice(left, right);
+  function unique(index) {
+    const k = index.text.indexOf(context);
+    if (k === -1 || index.text.indexOf(context, k + 1) !== -1) return -1;
+    const end = k + context.length;
+    if (
+      (k && index.lines[k - 1] !== "\n") ||
+      (end < index.text.length && index.lines[end] !== "\n")
+    )
+      return -1;
+    return k;
+  }
+  const match = unique(dst);
+  if (match < 0 || unique(src) !== left) return null;
+  return [match + a - left, match + b - left];
 }
 function span(index, chosen) {
   let lo = -1,
@@ -99,24 +251,34 @@ function span(index, chosen) {
   return [lo, hi];
 }
 function fromDOM(p, d, r) {
-  align(p, d);
-  return span(
+  if (r.intersectsNode && d.excluded.some((n) => r.intersectsNode(n)))
+    throw Error("选区包含非正文内容，请只选择正文");
+  const [a, b] = span(
     d,
     (q) =>
       r.comparePoint(q.node, q.offset) >= 0 &&
       r.comparePoint(q.node, q.offset + 1) <= 0,
   );
+  const at = mappedIndex(p, d, a, b, true);
+  invariant(at, "当前段落无法唯一定位，已暂停标注，请在编辑模式选择正文");
+  checkRange(p, p.points[at[0]], p.points[at[1] - 1] + 1);
+  return at;
 }
 function fromSource(p, from, to) {
+  checkRange(p, from, to);
   return span(p, (i) => i >= from && i < to);
 }
 function toDOM(p, d, a, b) {
-  align(p, d);
-  const first = d.points[a],
-    last = d.points[b - 1];
+  const at = mappedIndex(p, d, a, b, false);
+  if (!at) return null;
+  const first = d.points[at[0]],
+    last = d.points[at[1] - 1];
+  if (!first || !last) return null;
   const range = first.node.ownerDocument.createRange();
   range.setStart(first.node, first.offset);
   range.setEnd(last.node, last.offset + 1);
+  if (range.intersectsNode && d.excluded.some((n) => range.intersectsNode(n)))
+    return null;
   return range;
 }
 function segments(p, a, b) {
@@ -158,7 +320,21 @@ function locate(p, r) {
     l = a.textStart,
     h = l + r.quote.length;
   if (a.lost) return null;
-  if (a.rev === p.rev && p.text.slice(l, h) === r.quote) return [l, h];
+  if (a.rev === p.rev) {
+    // Existing annotations may predate the current Markdown projection.
+    // Their saved source offsets still address the exact same raw note.
+    if (Number.isInteger(a.from) && Number.isInteger(a.to)) {
+      if (p.points[l] !== a.from || p.points[h - 1] + 1 !== a.to) {
+        try {
+          const at = fromSource(p, a.from, a.to);
+          return p.text.slice(...at) === r.quote ? at : null;
+        } catch {
+          return null;
+        }
+      }
+    }
+    if (p.text.slice(l, h) === r.quote) return [l, h];
+  }
   // No transaction history: never fall back to a single remaining occurrence.
   let hits = [];
   if (!(a.prefix || a.suffix)) return null;

@@ -356,8 +356,8 @@ module.exports = class ReadMark extends Plugin {
       const root = v.containerEl.querySelector(".markdown-preview-view");
       if (root) {
         const d = domIndex(root);
-        if (d.text === p.text) {
-          const rg = toDOM(p, d, ...entry.at);
+        const rg = toDOM(p, d, ...entry.at);
+        if (rg) {
           rg.startContainer.parentElement.scrollIntoView({
             block: "center",
             behavior: "smooth",
@@ -394,7 +394,9 @@ module.exports = class ReadMark extends Plugin {
             d = domIndex(root);
           for (const { r, at } of book.marks()) {
             if (!at) continue;
-            const rects = toDOM(p, d, ...at).getClientRects();
+            const rg = toDOM(p, d, ...at);
+            if (!rg) continue;
+            const rects = rg.getClientRects();
             if (
               Array.from(rects).some(
                 (q) =>
@@ -758,10 +760,6 @@ module.exports = class ReadMark extends Plugin {
     const win = root.ownerDocument.defaultView,
       p = project(b.raw),
       d = domIndex(root);
-    if (d.text !== p.text) {
-      this.previewDraft(null);
-      return;
-    }
     if (activeDraft) {
       if (activeDraft.book !== b || activeDraft.rev !== b.raw) this.closeBar();
       else {
@@ -772,8 +770,10 @@ module.exports = class ReadMark extends Plugin {
     const byColor = new Map();
     for (const { r, at } of b.marks()) {
       if (!at) continue;
+      const rg = toDOM(p, d, ...at);
+      if (!rg) continue;
       if (!byColor.has(r.color)) byColor.set(r.color, []);
-      byColor.get(r.color).push(toDOM(p, d, ...at));
+      byColor.get(r.color).push(rg);
     }
     this.clear();
     const names = [];
@@ -840,6 +840,7 @@ module.exports = class ReadMark extends Plugin {
         d = domIndex(root);
       at = fromDOM(p, d, s.getRangeAt(0));
       range = toDOM(p, d, ...at);
+      invariant(range, "当前段落无法定位，请重新选择正文");
     }
     const initialMode = v.getMode(),
       rev = b.raw,

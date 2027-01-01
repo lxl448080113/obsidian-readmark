@@ -197,7 +197,7 @@ await test("部分渲染、错误视图及嵌入内容拒绝错配", () => {
   const b = init("看这里。");
   const v = doc("这里。");
   assert.throws(() => fromDOM(project(b.raw), v.d, v.range(0, 2)), /暂停/);
-  assert.throws(() => project("![[外部文章]]"), /暂不/);
+  assert.throws(() => edit(init("![[外部文章]]"), "外部文章"), /嵌入/);
 });
 await test("100 次双向选择、重读和改色不产生重复项", () => {
   let b = init("甲目标乙。丙目标丁。"),
@@ -1109,5 +1109,144 @@ await test("Trial import keeps ids and does not rewrite a sidecar on open", asyn
   assert.ok(restored.md.includes("readmark:begin:1"));
   assert.equal(reload(restored).items[0].id, fields.id);
   assert.equal(reload(restored).items[0].comment, "新想法");
+});
+await test("属性、正文分隔线、相同的两句，编辑与阅读都指到第二句", () => {
+  const b = init(
+    '---\naliases: [事实]\n上级概念: "[[事实]]"\n---\n\n这是事实。\n\n---\n\n这是事实。\n\n---\n\n我的判断。',
+  );
+  const at = read(b, "事实", true);
+  assert.deepEqual(at, edit(b, "事实", true));
+  const id = b.mark(at, "red", "第二条");
+  assert.equal(display(reload(b), id), "事实");
+  assert.equal(b.items[0].anchor.from, b.raw.lastIndexOf("事实"));
+  assert.throws(() => edit(b, "aliases"), /笔记属性/);
+  assert.throws(() => edit(b, "---", true), /分隔线/);
+  assert.throws(() => edit(b, "事实。\n\n---\n\n这是"), /分隔线/);
+});
+await test("空属性、带 BOM 和 Windows 换行时只排除真正的属性区", () => {
+  for (const header of [
+    "---\n---\n",
+    "\uFEFF---\r\ntags: [摘录]\r\n---  \r\n",
+    "--- \ncreated: 2027-01-01\n---\n",
+  ]) {
+    const raw = header + "第一段正文。\n\n---\n\n末段。",
+      b = init(raw);
+    const at = edit(b, "正文");
+    assert.equal(project(raw).text.slice(...at), "正文");
+    assert.equal(project(raw).points[at[0]], raw.indexOf("正文"));
+  }
+});
+for (const [kind, block, needle] of [
+  ["代码块", "\x60\x60\x60js\n// %% $$\nconst 目标 = 0;\n\x60\x60\x60", "目标"],
+  ["代码块", "~~~~\n目标\n~~~\n~~~~", "目标"],
+  ["表格", "| 名称 | 内容 |\n|---|:---:|\n| 目标 | 描述 |", "目标"],
+  ["表格", "名称 | 内容\n--- | ---\n目标 | 描述", "目标"],
+  ["嵌入", "![[目标.png]]", "目标"],
+  ["嵌入", "![目标](image.png)", "目标"],
+  ["注释", "%% 目标\n结尾 %%", "目标"],
+  ["公式", "$$\n目标 = 1\n$$", "目标"],
+  ["缩进代码块", "    目标", "目标"],
+  ["提示框标题", "> [!note] 目标\n> 提示内容", "目标"],
+  ["HTML 标签", '<div class="目标">文本</div>', "目标"],
+]) {
+  await test("正文与" + kind + "共存，单独批注前后段落，限制交叉选区", () => {
+    const b = init("前面这句。\n\n" + block + "\n\n后面这句。");
+    for (const q of ["前面", "后面"]) {
+      const at = read(b, q);
+      assert.deepEqual(at, edit(b, q));
+      const id = b.mark(at, "green", "记录");
+      assert.equal(display(reload(b), id), q);
+    }
+    assert.throws(() => edit(b, needle), new RegExp(kind));
+    assert.throws(() => edit(b, b.raw), new RegExp(kind));
+    const v = doc(b.raw);
+    assert.throws(
+      () => fromDOM(project(b.raw), v.d, v.range(0, v.text.length)),
+      /包含|暂停/,
+    );
+  });
+}
+await test("仅渲染中间段、其他段落格式不同，保留可定位批注并跳过不可见的标记", () => {
+  const b = init("首段文字。\n\n这里有**事实**。\n\n末段文字。");
+  const p = project(b.raw),
+    v = doc("自定义显示。\n\n这里有**事实**。"),
+    i = v.text.indexOf("事实");
+  const at = fromDOM(p, v.d, v.range(i, i + 2));
+  assert.deepEqual(at, edit(b, "事实"));
+  assert.equal(toDOM(p, v.d, ...at).quote(), "事实");
+  assert.equal(toDOM(p, v.d, ...edit(b, "首段")), null);
+  const repeated = project(b.raw + "\n\n这里有**事实**。");
+  assert.throws(() => fromDOM(repeated, v.d, v.range(i, i + 2)), /无法唯一/);
+  assert.equal(toDOM(repeated, v.d, ...at), null);
+});
+await test("嵌入或属性里的同名文字不能冒充正文", () => {
+  const b = init("![[附件]]\n\n一段正文。"),
+    p = project(b.raw);
+  const { document } = parseHTML(
+    '<html><body><div class="metadata-container">正文</div><div class="internal-embed"><p>一段正文。</p></div><p>一段正文。</p></body></html>',
+  );
+  const d = domIndex(document.body);
+  assert.equal(d.text, "一段正文。");
+  assert.equal(d.points[0].node.parentElement, document.body.lastChild);
+  assert.throws(() => fromDOM(p, d, { intersectsNode: () => true }), /非正文/);
+});
+await test("新增、删除代码块和分隔线后不影响现有批注", () => {
+  const b = init("读到这段文字。"),
+    id = b.mark(edit(b, "文字"), "orange", "我的想法");
+  const extra = "---\ncreated: 2027-01-01\n---\n\n~~~\n文字\n~~~\n\n---\n\n";
+  change(b, { from: 0, insert: extra });
+  assert.equal(display(reload(b), id), "文字");
+  assert.equal(b.items[0].anchor.from, b.raw.lastIndexOf("文字"));
+  change(b, { from: 0, to: extra.length });
+  assert.equal(display(reload(b), id), "文字");
+});
+await test("插件入口在属性、分隔线、表格和图片共存时打开浮条，保存并切换视图", async () => {
+  const raw =
+    "---\ntags: [测试]\n---\n\n![示意图](a.png)\n\n---\n\n普通正文在这里。\n\n|A|B|\n|---|---|\n|C|D|";
+  const { plugin, view, v, files, errors } = fixture(raw);
+  const i = raw.indexOf("正文");
+  view.editor.getCursor = (k) => (k === "from" ? i : i + 2);
+  const paint = new Map();
+  v.document.defaultView.CSS = { highlights: paint };
+  v.document.defaultView.Highlight = class {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  };
+  await plugin.onload();
+  await plugin.show(view, [85, 120]);
+  plugin.bar.querySelector(".readmark-green").onclick();
+  const input = plugin.bar.querySelector("textarea");
+  input.value = "思考";
+  await input.onkeydown(keyEvent());
+  const book = await plugin.open(view);
+  assert.equal(files.size, 1);
+  assert.equal(book.items[0].quote, "正文");
+  view.getMode = () => "preview";
+  await plugin.sync();
+  assert.equal(paint.get("readmark-green").ranges[0].quote(), "正文");
+  const n = v.text.indexOf("正文");
+  v.document.getSelection = () => ({
+    rangeCount: 1,
+    isCollapsed: false,
+    anchorNode: v.root.firstChild,
+    focusNode: v.root.lastChild,
+    getRangeAt: () => v.range(n, n + 2),
+  });
+  await plugin.show(view, [85, 120]);
+  assert.equal(plugin.bar.querySelector("textarea").value, "思考");
+  assert.equal(paint.get("readmark-draft-green").ranges[0].quote(), "正文");
+  plugin.closeBar();
+  assert.equal(view.editor.getValue(), raw);
+  assert.deepEqual(errors, []);
+  plugin.onunload();
+});
+await test("旧版索引已偏移、原文未变时用存储的源码范围还原第二个同词", () => {
+  const b = init("判断。\n\n判断。");
+  const id = b.mark(edit(b, "判断", true), "blue", "第二次");
+  b.items[0].anchor.textStart = 0;
+  const restored = reload(b);
+  assert.deepEqual(restored.marks()[0].at, edit(restored, "判断", true));
+  assert.equal(display(restored, id), "判断");
 });
 console.log("通过 " + c + " 项，临时模拟库 " + dir);
