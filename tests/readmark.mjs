@@ -1,0 +1,1113 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import assert from "node:assert/strict";
+const { ChangeSet, Text } = await import("@codemirror/state");
+const { marked } = await import("marked");
+const { parseHTML } = await import("linkedom");
+const bundle = fs.readFileSync("main.js", "utf8");
+const { Book, project, fromDOM, domIndex, toDOM, fromSource, segments } =
+  Function(
+    bundle.slice(0, bundle.indexOf("// ReadMark plugin integration")) +
+      "\nreturn {Book,project,fromDOM,domIndex,toDOM,fromSource,segments}",
+  )();
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "readmark-vault-test-"));
+let c = 0;
+async function test(name, f) {
+  await f();
+  console.log("PASS", ++c, name);
+}
+const init = (text, name = "练习.md") => new Book(name, text);
+function doc(raw) {
+  const html = marked.parse(
+    raw
+      .replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "")
+      .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "[$2]($1)"),
+  );
+  const { document } = parseHTML("<html><body>" + html + "</body></html>");
+  // LinkeDOM text nodes are real; Range geometry is not available. Simulate only
+  // point comparisons and endpoint collection in document order.
+  const nodes = [];
+  function walk(n) {
+    if (n.nodeType === 3) nodes.push(n);
+    else for (let child of n.childNodes) walk(child);
+  }
+  walk(document.body);
+  let text = "",
+    base = new Map();
+  for (let n of nodes) {
+    base.set(n, text.length);
+    text += n.data;
+  }
+  function range(a, b) {
+    return {
+      comparePoint(n, i) {
+        let x = base.get(n) + i;
+        return x < a ? -1 : x > b ? 1 : 0;
+      },
+    };
+  }
+  document.createRange = () => ({
+    setStart(n, i) {
+      this.a = base.get(n) + i;
+    },
+    setEnd(n, i) {
+      this.b = base.get(n) + i;
+    },
+    quote() {
+      return text.slice(this.a, this.b).replace(/\s+/g, " ");
+    },
+  });
+  return {
+    root: document.body,
+    d: domIndex(document.body),
+    text,
+    range,
+    document,
+  };
+}
+function read(b, q, last = false) {
+  const v = doc(b.raw),
+    a = last ? v.text.lastIndexOf(q) : v.text.indexOf(q);
+  assert.ok(a >= 0);
+  return fromDOM(project(b.raw), v.d, v.range(a, a + q.length));
+}
+function edit(b, q, last = false) {
+  const i = last ? b.raw.lastIndexOf(q) : b.raw.indexOf(q);
+  assert.ok(i >= 0);
+  return fromSource(project(b.raw), i, i + q.length);
+}
+function display(b, id) {
+  const v = doc(b.raw),
+    p = project(b.raw),
+    entry = b.marks().find((x) => x.r.id === id);
+  if (!entry.at) return null;
+  const { r, at } = entry;
+  const visible = toDOM(p, v.d, ...at).quote(),
+    editor = segments(p, ...at)
+      .map((o) => b.raw.slice(o.from, o.to))
+      .join("")
+      .replace(/\s+/g, " ");
+  assert.equal(visible, r.quote);
+  assert.equal(editor.replace(/\s/g, ""), r.quote.replace(/\s/g, ""));
+  return visible;
+}
+function change(b, spec) {
+  const src = Text.of(b.raw.split("\n")),
+    cs = ChangeSet.of(spec, src.length);
+  b.transact(cs.apply(src).toString(), cs);
+}
+const reload = (b) => new Book(b.path, b.raw, b.md);
+await test("阅读选区 → 编辑标记 → 阅读，批注 ID 不变", () => {
+  const b = init("价格与成交量。"),
+    id = b.mark(read(b, "成交量"), "green", "值得研究");
+  assert.equal(display(b, id), "成交量");
+  assert.equal(b.mark(edit(b, "成交量"), "blue"), id);
+  assert.equal(b.items[0].comment, "值得研究");
+  assert.equal(b.items[0].color, "blue");
+  assert.equal(b.items.length, 1);
+});
+await test("编辑新建 → 阅读修改想法 → 编辑，只有一条", () => {
+  const b = init("价格与成交量。"),
+    id = b.mark(edit(b, "价格"), "pink", "一");
+  assert.equal(b.mark(read(b, "价格"), "pink", "二"), id);
+  assert.equal(b.items[0].comment, "二");
+  assert.equal(display(b, id), "价格");
+});
+for (const [title, raw, q] of [
+  ["跨加粗及双链别名", "读懂**价格**与[[成交机制|撮合]]。", "价格与撮合"],
+  ["跨普通链接", "研究[报价](https://example.com)变化。", "报价变化"],
+  ["标题和无序列表", "# 研究\n\n- 甲\n- 乙丙", "乙丙"],
+  ["跨段落", "第一段内容。\n\n第二段内容。", "内容。\n第二段"],
+  ["中文、emoji 与标点", "📖研究📈上涨！", "📈上涨"],
+  ["行内代码", "字段 \x60price\x60 在这里。", "price"],
+]) {
+  await test(title, () => {
+    let b = init(raw);
+    let at = read(b, q);
+    const id = b.mark(at, "blue", "想法");
+    assert.equal(display(reload(b), id), q.replace(/\s+/g, " "));
+    assert.equal(b.raw, raw);
+  });
+}
+await test("重复句只标第二处，重开位置不变", () => {
+  const b = init("甲目标乙。\n\n丙目标丁。");
+  const id = b.mark(read(b, "目标", true), "yellow");
+  const x = reload(b);
+  assert.deepEqual(x.marks()[0].at, edit(b, "目标", true));
+  assert.equal(display(x, id), "目标");
+});
+await test("前方插入段落和换行", () => {
+  const b = init("原文支持这个计划。"),
+    id = b.mark(read(b, "支持"), "yellow");
+  change(b, { from: 0, insert: "导言\n\n" });
+  assert.equal(display(reload(b), id), "支持");
+  assert.equal(b.items[0].anchor.from, b.raw.indexOf("支持"));
+});
+await test("选区内部插字和边界插字", () => {
+  const b = init("价格上涨。"),
+    id = b.mark(edit(b, "价格上涨"), "blue");
+  change(b, [
+    { from: 0, insert: "今日" },
+    { from: 2, insert: "继续" },
+    { from: 4, insert: "了" },
+  ]);
+  assert.equal(display(b, id), "价格继续上涨");
+});
+await test("整段选区精确替换为反义词，想法和引用 ID 保持", () => {
+  const b = init("我支持这个计划。"),
+    id = b.mark(read(b, "支持"), "yellow", "我的笔记");
+  const a = b.items[0];
+  change(b, { from: 1, to: 3, insert: "反对" });
+  assert.equal(display(reload(b), id), "反对");
+  assert.equal(b.items[0].comment, "我的笔记");
+  assert.equal(a.commentBlockId, b.items[0].commentBlockId);
+  assert.ok(!b.md.includes("> 支持"));
+});
+await test("删掉第一处，不误挂第二处", () => {
+  let b = init("甲目标乙。丙目标丁。"),
+    id = b.mark(edit(b, "目标"), "pink", "留存");
+  change(b, { from: 0, to: 5, insert: "" });
+  assert.equal(display(reload(b), id), null);
+  assert.equal(b.items[0].comment, "留存");
+});
+await test("相同尾部 48 字，离线删除第一处后拒绝误挂", () => {
+  const t = "常".repeat(48),
+    s = "乙".repeat(10) + "要改" + t;
+  let b = init("甲".repeat(80) + "要改" + t + s),
+    id = b.mark(read(b, "要改"), "green");
+  const other = new Book(b.path, s, b.md);
+  assert.equal(display(other, id), null);
+});
+await test("相同上下文重复出现，离线重开后不猜测", () => {
+  const s = "甲".repeat(48) + "目标" + "乙".repeat(48);
+  const b = init(s),
+    id = b.mark(edit(b, "目标"), "green");
+  assert.equal(display(new Book(b.path, s + s, b.md), id), null);
+});
+await test("重叠批注保留两组独立范围", () => {
+  const b = init("研究成交价格。");
+  const x = b.mark(edit(b, "成交价格"), "green"),
+    y = b.mark(read(b, "价格"), "pink");
+  assert.notEqual(x, y);
+  assert.equal(display(b, x), "成交价格");
+  assert.equal(display(b, y), "价格");
+});
+await test("部分渲染、错误视图及嵌入内容拒绝错配", () => {
+  const b = init("看这里。");
+  const v = doc("这里。");
+  assert.throws(() => fromDOM(project(b.raw), v.d, v.range(0, 2)), /暂停/);
+  assert.throws(() => project("![[外部文章]]"), /暂不/);
+});
+await test("100 次双向选择、重读和改色不产生重复项", () => {
+  let b = init("甲目标乙。丙目标丁。"),
+    id;
+  for (let i = 0; i < 100; i++) {
+    const at = i % 2 ? edit(b, "目标", true) : read(b, "目标", true);
+    const next = b.mark(at, i % 2 ? "pink" : "yellow");
+    id ??= next;
+    assert.equal(id, next);
+    b = reload(b);
+    assert.equal(display(b, id), "目标");
+  }
+  assert.equal(b.items.length, 1);
+});
+await test("独立文件实际落盘、关闭再读、原文字节不变、外部写入保护", async () => {
+  const name = "模拟练习.md",
+    raw = "先研究价格。",
+    src = path.join(dir, name);
+  fs.writeFileSync(src, raw);
+  const b = init(raw, name),
+    target = path.join(dir, b.file);
+  const io = async (file, old, next) => {
+    assert.equal(file, "模拟练习-批注.md");
+    if (old === null) fs.writeFileSync(target, next, { flag: "wx" });
+    else {
+      if (fs.readFileSync(target, "utf8") !== old) throw Error("冲突");
+      fs.writeFileSync(target, next);
+    }
+  };
+  await b.save(io);
+  assert.ok(!fs.existsSync(target));
+  const id = b.mark(read(b, "价格"), "blue", "继续");
+  await b.save(io);
+  b.mark(edit(b, "价格"), "green", "已改");
+  await b.save(io);
+  const md = fs.readFileSync(target, "utf8");
+  assert.match(md, /上级概念:\n  - "\[\[模拟练习\]\]"/);
+  assert.match(md, /tags: \[批注\]/);
+  assert.match(md, /created: \d{4}-\d\d-\d\d/);
+  assert.ok(!md.split("---")[1].includes("annotation_schema"));
+  const copied = new Book(name, fs.readFileSync(src, "utf8"), md);
+  assert.equal(display(copied, id), "价格");
+  assert.equal(copied.items[0].comment, "已改");
+  assert.equal(copied.items[0].color, "green");
+  fs.appendFileSync(target, "\n外部想法");
+  copied.mark(read(copied, "价格"), "pink", "另一版");
+  await assert.rejects(copied.save(io), /冲突/);
+  assert.ok(fs.readFileSync(target, "utf8").endsWith("外部想法"));
+  assert.equal(fs.readFileSync(src, "utf8"), raw);
+  assert.throws(() => new Book(name, raw, "私人文件"), /未写入/);
+});
+await test("有 aliases / created / tags / 上级概念的同词笔记，属性不参与选区", () => {
+  const raw =
+    '---\naliases: [价格]\ncreated: 2026-12-31\ntags: [学习]\n上级概念:\n  - "[[价格]]"\n---\n# 我的笔记\n\n讨论**价格**。';
+  const b = init(raw);
+  const id = b.mark(read(b, "价格"), "blue", "记录");
+  assert.equal(b.items[0].anchor.from, raw.lastIndexOf("价格"));
+  assert.equal(display(b, id), "价格");
+  change(b, {
+    from: raw.indexOf("学习"),
+    to: raw.indexOf("学习") + 2,
+    insert: "学习与研究",
+  });
+  assert.equal(display(b, id), "价格");
+  assert.equal(b.items[0].anchor.from, b.raw.lastIndexOf("价格"));
+});
+await test("插件入口集成：模拟鼠标选区、浮条、新建文件、切换、编辑事务、保存和阅读重绘", async () => {
+  const module = { exports: {} },
+    handlers = {},
+    errors = [],
+    files = new Map(),
+    file = { path: "演练.md", extension: "md" };
+  let raw = "我支持这个计划。",
+    view,
+    painted = new Map(),
+    pluginDef,
+    mode = "preview";
+  class Plugin {
+    registerEditorExtension(x) {
+      pluginDef = x;
+    }
+    registerMarkdownPostProcessor(x) {}
+    registerEvent() {}
+    register() {}
+    registerDomEvent(d, e, f) {
+      handlers[e] = f;
+    }
+  }
+  class MarkdownView {}
+  const ob = {
+    Plugin,
+    MarkdownView,
+    Notice: class {
+      constructor(msg) {
+        errors.push(msg);
+      }
+    },
+  };
+  const mocks = {
+    obsidian: ob,
+    "@codemirror/view": {
+      ViewPlugin: { fromClass: (c) => c },
+      Decoration: {
+        none: [],
+        mark: (props) => ({ range: (from, to) => ({ from, to, props }) }),
+        set: (x) => x,
+      },
+    },
+    "@codemirror/state": { StateEffect: { define: () => ({ of: () => 0 }) } },
+  };
+  function surface() {
+    const v = doc(raw);
+    v.root.classList.add("markdown-preview-view");
+    v.document.defaultView.CSS = { highlights: painted };
+    v.document.defaultView.Highlight = class {
+      constructor(...ranges) {
+        this.ranges = ranges;
+      }
+    };
+    v.document.getSelection = () => ({
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: v.root.firstElementChild.firstChild,
+      focusNode: v.root.firstElementChild.firstChild,
+      getRangeAt: () => v.range(1, 3),
+    });
+    return v;
+  }
+  let v = surface();
+  Function(
+    "module",
+    "require",
+    "document",
+    bundle,
+  )(module, (n) => mocks[n], v.document);
+  const plugin = new module.exports();
+  const editor = { getValue: () => raw, cm: { dispatch() {} } };
+  view = Object.assign(new MarkdownView(), {
+    editor,
+    file,
+    getMode: () => mode,
+  });
+  function bind() {
+    view.containerEl = {
+      ownerDocument: v.document,
+      contains: () => true,
+      querySelector: () => v.root,
+    };
+  }
+  bind();
+  plugin.app = {
+    workspace: { on() {}, onLayoutReady() {}, getActiveViewOfType: () => view },
+    vault: {
+      getAbstractFileByPath: (n) =>
+        n === file.path ? file : files.has(n) ? { path: n } : null,
+      read: async (f) => (f === file ? raw : files.get(f.path)),
+      create: async (n, s) => {
+        assert.notEqual(n, file.path);
+        assert.ok(!files.has(n));
+        files.set(n, s);
+      },
+      process: async (f, fn) => {
+        assert.notEqual(f.path, file.path);
+        files.set(f.path, fn(files.get(f.path)));
+      },
+    },
+  };
+  await plugin.onload();
+  await plugin.sync();
+  const toggle = v.document.createElement("button");
+  handlers.mouseup({ button: 0, target: toggle, clientX: 300, clientY: 20 });
+  mode = "source";
+  editor.somethingSelected = () => true;
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(plugin.bar, undefined);
+  assert.deepEqual(errors, []);
+  mode = "preview";
+  handlers.mouseup({
+    button: 0,
+    target: v.root.firstChild,
+    clientX: 160,
+    clientY: 140,
+  });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.ok(plugin.bar, errors.join());
+  const popup = plugin.bar;
+  assert.equal(popup.querySelectorAll(".readmark-dot").length, 7);
+  popup.querySelector(".readmark-yellow").onclick();
+  assert.equal(plugin.bar, popup);
+  assert.equal(files.size, 0);
+  const area = popup.querySelector("textarea");
+  area.value = "测试批注";
+  await area.onkeydown({
+    key: "Enter",
+    stopPropagation() {},
+    preventDefault() {},
+  });
+  assert.equal(plugin.bar, null);
+  assert.equal(plugin.books.get(file.path).items[0].comment, "测试批注");
+  assert.equal(painted.get("readmark-yellow").ranges[0].quote(), "支持");
+  mode = "source";
+  await plugin.sync();
+  const state = { doc: Text.of([raw]) },
+    cm = { state, dom: {} },
+    ext = new pluginDef(cm);
+  assert.deepEqual(
+    ext.decorations.map((r) => [r.from, r.to]),
+    [[1, 3]],
+  );
+  const changes = ChangeSet.of(
+      { from: 1, to: 3, insert: "不赞成" },
+      raw.length,
+    ),
+    next = { doc: changes.apply(state.doc) };
+  raw = next.doc.toString();
+  ext.update({
+    docChanged: true,
+    startState: state,
+    state: next,
+    changes,
+    view: cm,
+  });
+  assert.deepEqual(
+    ext.decorations.map((r) => [r.from, r.to]),
+    [[1, 4]],
+  );
+  mode = "preview";
+  v = surface();
+  bind();
+  await plugin.sync();
+  await new Promise((r) => setTimeout(r, 310));
+  await plugin.saves;
+  assert.equal(painted.get("readmark-yellow").ranges[0].quote(), "不赞成");
+  assert.equal(files.size, 1);
+  assert.equal(
+    new Book(file.path, raw, files.get("演练-批注.md")).items[0].quote,
+    "不赞成",
+  );
+  assert.deepEqual(errors, []);
+  plugin.onunload();
+  assert.equal(painted.size, 0);
+});
+await test("编辑端入口新建后立即切阅读，先于保存完成仍能读到同一条，重载后可复用", async () => {
+  const module = { exports: {} },
+    v = doc("读懂价格与成交。"),
+    file = { path: "验证.md", extension: "md" };
+  const rendered = new Map();
+  let mode = "source",
+    saved = null,
+    release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  v.document.defaultView.CSS = { highlights: rendered };
+  v.document.defaultView.Highlight = class {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  };
+  const editor = {
+    getValue: () => "读懂价格与成交。",
+    somethingSelected: () => true,
+    getCursor: (key) => (key === "from" ? 2 : 4),
+    posToOffset: (n) => n,
+    cm: { dispatch() {} },
+  };
+  const view = {
+    file,
+    getMode: () => mode,
+    editor,
+    containerEl: { ownerDocument: v.document, querySelector: () => v.root },
+  };
+  const mocks = {
+    obsidian: {
+      Plugin: class {},
+      MarkdownView: class {},
+      Notice: class {
+        constructor(s) {
+          throw Error(s);
+        }
+      },
+    },
+    "@codemirror/view": {},
+    "@codemirror/state": { StateEffect: { define: () => ({ of: () => 0 }) } },
+  };
+  Function(
+    "module",
+    "require",
+    "document",
+    bundle,
+  )(module, (n) => mocks[n], v.document);
+  const plugin = new module.exports();
+  Object.assign(plugin, {
+    books: new Map(),
+    pending: new Map(),
+    timers: new Map(),
+    paints: new Map(),
+    saves: Promise.resolve(),
+    app: {
+      workspace: { getActiveViewOfType: () => view },
+      vault: {
+        getAbstractFileByPath: (n) =>
+          n === file.path ? file : saved ? { path: n } : null,
+        read: async (f) => (f === file ? editor.getValue() : saved),
+        create: async (n, s) => {
+          assert.equal(n, "验证-批注.md");
+          await gate;
+          saved = s;
+        },
+      },
+    },
+  });
+  await plugin.show(view, [100, 100]);
+  plugin.bar.querySelector(".readmark-green").onclick();
+  assert.equal(plugin.books.get(file.path).items.length, 0);
+  const running = plugin.bar.querySelector(".rmk-save").onclick();
+  mode = "preview";
+  await plugin.sync();
+  assert.equal(saved, null);
+  assert.equal(rendered.get("readmark-green").ranges[0].quote(), "价格");
+  release();
+  await running;
+  const reopened = new Book(file.path, editor.getValue(), saved);
+  assert.equal(reopened.items.length, 1);
+  assert.equal(reopened.items[0].id, plugin.books.get(file.path).items[0].id);
+  plugin.onunload();
+});
+await test("分两次操作先删后输入，不猜测同位新文字属于旧摘录", () => {
+  const b = init("我支持这个计划。");
+  const id = b.mark(read(b, "支持"), "pink", "思考");
+  change(b, { from: 1, to: 3, insert: "" });
+  change(b, { from: 1, insert: "反对" });
+  assert.equal(display(b, id), null);
+  assert.equal(b.items[0].quote, "支持");
+});
+function fixture(raw = "甲乙丙丁") {
+  const module = { exports: {} },
+    v = doc(raw),
+    file = { path: "子目录/验证.md", extension: "md" },
+    files = new Map(),
+    events = {},
+    errors = [];
+  const mocks = {
+    obsidian: {
+      Plugin: class {
+        registerEditorExtension() {}
+        register() {}
+        registerMarkdownPostProcessor() {}
+        registerEvent() {}
+        registerDomEvent() {}
+      },
+      MarkdownView: class {},
+      Notice: class {
+        constructor(e) {
+          errors.push(e);
+        }
+      },
+    },
+    "@codemirror/view": {
+      ViewPlugin: { fromClass: (x) => x },
+      Decoration: {
+        none: [],
+        mark: (props) => ({ range: (from, to) => ({ from, to, props }) }),
+        set: (x) => x,
+      },
+    },
+    "@codemirror/state": {
+      StateEffect: {
+        define: () => {
+          const t = { of: () => ({ is: (x) => x === t }) };
+          return t;
+        },
+      },
+    },
+  };
+  Function(
+    "module",
+    "require",
+    "document",
+    bundle + "\nmodule.exports._dlg=CommentDialog;",
+  )(module, (n) => mocks[n], v.document);
+  const plugin = new module.exports(),
+    editor = {
+      getValue: () => raw,
+      somethingSelected: () => true,
+      getCursor: (k) => (k === "from" ? 1 : 3),
+      posToOffset: (i) => i,
+      cm: { dispatch() {} },
+    };
+  const view = {
+    file,
+    getMode: () => "source",
+    editor,
+    containerEl: { ownerDocument: v.document, querySelector: () => v.root },
+  };
+  plugin.app = {
+    workspace: { on() {}, onLayoutReady() {}, getActiveViewOfType: () => view },
+    vault: {
+      on: (type, cb) => (events[type] = cb),
+      getAbstractFileByPath: (n) =>
+        n === file.path ? file : files.has(n) ? { path: n } : null,
+      read: async (f) => (f === file ? editor.getValue() : files.get(f.path)),
+      create: async (n, s) => {
+        assert.equal(n, "子目录/验证-批注.md");
+        assert(!files.has(n));
+        files.set(n, s);
+      },
+      process: async (f, cb) => {
+        assert(files.has(f.path));
+        files.set(f.path, cb(files.get(f.path)));
+      },
+    },
+  };
+  return {
+    plugin,
+    view,
+    files,
+    events,
+    errors,
+    v,
+    Dialog: module.exports._dlg,
+  };
+}
+const keyEvent = (extra = {}) => ({
+  key: "Enter",
+  stopPropagation() {},
+  preventDefault() {},
+  ...extra,
+});
+await test("七色往返，侧栏实际颜色、选中标识和正文一致", async () => {
+  const { plugin, view, Dialog, v } = fixture();
+  await plugin.onload();
+  const b = await plugin.open(view);
+  const id = b.mark([0, 1], "yellow", "以前的想法");
+  await plugin.commit(b);
+  const x = new Dialog(plugin, b, b.items[0]);
+  x.contentEl = v.document.createElement("div");
+  x.titleEl = v.document.createElement("h1");
+  x.close = () => {};
+  x.onOpen();
+  const dots = [...x.contentEl.querySelectorAll(".readmark-dot")];
+  assert.equal(dots.length, 7);
+  assert.equal(new Set(dots.map((x) => x.style.background)).size, 7);
+  for (let c of [
+    "red",
+    "orange",
+    "yellow",
+    "green",
+    "blue",
+    "purple",
+    "pink",
+  ]) {
+    const btn = x.contentEl.querySelector(".readmark-" + c);
+    btn.onclick();
+    assert.equal(btn.getAttribute("aria-pressed"), "true");
+    assert.equal(x.contentEl.querySelectorAll(".rmk-chosen").length, 1);
+    await x.contentEl.querySelector(".rmk-save").onclick();
+    const rec = reload(b).items[0];
+    assert.equal(rec.color, c);
+    assert.equal(rec.id, id);
+    assert.equal(rec.comment, "以前的想法");
+  }
+  plugin.onunload();
+});
+await test("点标注后再点普通文字，两种模式均取消卡片选中", async () => {
+  const { plugin, view, v } = fixture();
+  await plugin.onload();
+  const b = await plugin.open(view);
+  const id = b.mark([1, 3], "pink");
+  let focused;
+  plugin.panel = {
+    focusCard(i) {
+      focused = i;
+    },
+  };
+  const target = v.document.createElement("span");
+  target.dataset.readmarkId = id;
+  plugin.pick(view, { target });
+  assert.equal(focused, id);
+  plugin.pick(view, { target: v.root });
+  assert.equal(focused, null);
+  assert.equal(plugin.focusId, null);
+  view.getMode = () => "preview";
+  v.document.createRange = () => ({
+    setStart() {},
+    setEnd() {},
+    getClientRects() {
+      return [{ left: 10, right: 30, top: 0, bottom: 25 }];
+    },
+  });
+  plugin.pick(view, { target: v.root, clientX: 20, clientY: 10 });
+  assert.equal(focused, id);
+  plugin.pick(view, { target: v.root, clientX: 60, clientY: 10 });
+  assert.equal(focused, null);
+  assert.equal(b.items.length, 1);
+  plugin.onunload();
+});
+await test("换色时保留输入，拼音选词和换行不提交，取消不创建文件", async () => {
+  const { plugin, view, files } = fixture();
+  await plugin.onload();
+  await plugin.show(view, [50, 200]);
+  const bar = plugin.bar,
+    area = bar.querySelector("textarea");
+  area.value = "思考";
+  bar.querySelector(".readmark-red").onclick();
+  bar.querySelector(".readmark-orange").onclick();
+  assert.equal(area.value, "思考");
+  await area.onkeydown(keyEvent({ isComposing: true }));
+  await area.onkeydown(keyEvent({ shiftKey: true }));
+  assert.equal(bar, plugin.bar);
+  await area.onkeydown(keyEvent({ key: "Escape" }));
+  assert.equal(plugin.bar, null);
+  assert.equal(files.size, 0);
+  await plugin.show(view, [50, 200]);
+  plugin.bar.querySelector(".readmark-purple").onclick();
+  await plugin.bar.querySelector("textarea").onkeydown(keyEvent());
+  const item = reload(await plugin.open(view)).items[0];
+  assert.equal(item.comment, "");
+  assert.equal(item.color, "purple");
+  plugin.onunload();
+});
+for (const scenario of [
+  "删除文件",
+  "最后一条已删再删文件",
+  "漏掉删除通知",
+  "目录删除后重建",
+]) {
+  await test(
+    scenario + "，重新选字只保留新批注，旧计时器无法回写",
+    async () => {
+      const { plugin, view, files, events, errors } = fixture();
+      await plugin.onload();
+      const b = await plugin.open(view);
+      b.mark([0, 1], "yellow", "旧想法");
+      await plugin.commit(b);
+      if (scenario.startsWith("最后")) {
+        b.remove(b.items[0].id);
+        await plugin.commit(b);
+        assert.equal(b.items.length, 0);
+      }
+      plugin.schedule(b);
+      files.delete(b.file);
+      if (!scenario.startsWith("漏"))
+        events.delete({
+          path: scenario.startsWith("目录") ? "子目录" : b.file,
+        });
+      await plugin.sync();
+      assert.equal(files.size, 0);
+      assert.equal((await plugin.open(view)).items.length, 0);
+      await plugin.show(view, [80, 100]);
+      plugin.bar.querySelector(".readmark-purple").onclick();
+      const input = plugin.bar.querySelector("textarea");
+      input.value = "新想法";
+      await input.onkeydown(keyEvent());
+      await plugin.flush(b);
+      const readback = new Book(b.path, b.raw, files.get(b.file));
+      assert.equal(readback.items.length, 1);
+      assert.equal(readback.items[0].comment, "新想法");
+      assert.equal(readback.items[0].quote, "乙丙");
+      assert.equal(readback.items[0].color, "purple");
+      assert.deepEqual(errors, []);
+      plugin.onunload();
+    },
+  );
+}
+async function inReader() {
+  const ctx = fixture(
+    "我把**事实**和[[判断|个人判断]]分开写。\n\n试着从“事实”选到“个人判断”。",
+  );
+  const { plugin, v, view } = ctx,
+    paint = new Map(),
+    win = v.document.defaultView;
+  win.CSS = { highlights: paint };
+  win.Highlight = class {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  };
+  view.getMode = () => "preview";
+  const select = (i, n = 2) => {
+    v.document.getSelection = () => ({
+      rangeCount: 1,
+      isCollapsed: false,
+      anchorNode: v.root.firstChild,
+      focusNode: v.root.firstChild,
+      getRangeAt: () => v.range(i, i + n),
+    });
+  };
+  select(v.text.indexOf("事实"));
+  await plugin.onload();
+  await plugin.sync();
+  return { ...ctx, paint, select };
+}
+await test("阅读选中第一处加粗的事实，转到输入框后换色、输入与重绘不丢选区", async () => {
+  const { plugin, view, v, files, paint } = await inReader();
+  await plugin.show(view, [80, 160]);
+  const bar = plugin.bar,
+    box = bar.querySelector("textarea");
+  const first = v.text.indexOf("事实");
+  const check = (c) => {
+    const h = paint.get("readmark-draft-" + c);
+    assert.ok(h, "阅读选区预览缺失");
+    assert.equal(h.ranges[0].a, first);
+    assert.equal(h.ranges[0].quote(), "事实");
+    assert.equal(paint.size, 1);
+  };
+  check("yellow");
+  v.document.getSelection = () => ({ isCollapsed: true, rangeCount: 0 });
+  bar.querySelector(".readmark-blue").onclick();
+  box.value = "想法";
+  check("blue");
+  await plugin.sync();
+  check("blue");
+  assert.equal(files.size, 0);
+  await box.onkeydown(keyEvent());
+  assert.equal(paint.size, 1);
+  assert.equal(paint.get("readmark-blue").ranges[0].quote(), "事实");
+  assert.equal(files.size, 1);
+  assert.equal((await plugin.open(view)).items[0].comment, "想法");
+  plugin.onunload();
+});
+await test("同句第二处定位、跨粗体双链、取消和关闭不留下高亮", async () => {
+  const { plugin, view, v, files, paint, select } = await inReader();
+  select(v.text.lastIndexOf("事实"));
+  await plugin.show(view, [40, 60]);
+  assert.equal(
+    paint.get("readmark-draft-yellow").ranges[0].a,
+    v.text.lastIndexOf("事实"),
+  );
+  await plugin.bar
+    .querySelector("textarea")
+    .onkeydown(keyEvent({ key: "Escape" }));
+  assert.equal(paint.size, 0);
+  select(v.text.indexOf("事实"), 7);
+  await plugin.show(view, [80, 160]);
+  assert.equal(
+    paint.get("readmark-draft-yellow").ranges[0].quote(),
+    "事实和个人判断",
+  );
+  plugin.closeBar();
+  assert.equal(paint.size, 0);
+  assert.equal(files.size, 0);
+  await plugin.show(view, [80, 160]);
+  plugin.onunload();
+  assert.equal(paint.size, 0);
+});
+await test("已保存批注上换色后取消，原色保留，切到编辑模式无临时标记", async () => {
+  const { plugin, view, paint } = await inReader();
+  await plugin.show(view, [80, 160]);
+  await plugin.bar.querySelector("textarea").onkeydown(keyEvent());
+  assert.equal(paint.size, 1);
+  await plugin.show(view, [80, 160]);
+  plugin.bar.querySelector(".readmark-pink").onclick();
+  assert.ok(paint.get("readmark-draft-pink").priority > 0);
+  plugin.closeBar();
+  assert.deepEqual([...paint.keys()], ["readmark-yellow"]);
+  await plugin.show(view, [80, 160]);
+  view.getMode = () => "source";
+  await plugin.sync();
+  assert.equal(paint.size, 0);
+  assert.equal(plugin.bar, null);
+  await plugin.show(view, [80, 160]);
+  assert.equal(paint.size, 0);
+  plugin.onunload();
+});
+async function inEditor() {
+  const ctx = fixture("我把**事实**和判断分开。\n\n试着从“事实”选到“判断”。"),
+    { plugin, view, v } = ctx;
+  const cm = view.editor.cm;
+  cm.state = { doc: Text.of(view.editor.getValue().split("\n")) };
+  cm.dom = v.root;
+  view.containerEl.contains = (n) => n === cm.dom;
+  const select = (i, n = 2) => {
+    view.editor.somethingSelected = () => true;
+    view.editor.getCursor = (k) => (k === "from" ? i : i + n);
+  };
+  select(view.editor.getValue().lastIndexOf("事实"));
+  let Extension;
+  plugin.registerEditorExtension = (x) => (Extension = x);
+  await plugin.onload();
+  await plugin.open(view);
+  const widget = new Extension(cm);
+  const update = (effects) =>
+    widget.update({
+      view: cm,
+      state: cm.state,
+      docChanged: false,
+      transactions: [{ effects }],
+    });
+  cm.dispatch = ({ effects }) => update([effects]);
+  return {
+    ...ctx,
+    widget,
+    select,
+    blur() {
+      view.editor.somethingSelected = () => false;
+      update([]);
+    },
+  };
+}
+await test("编辑模式选第二个事实，输入框获焦后七色切换、重绘、Esc，原文不变", async () => {
+  const { plugin, view, widget, files, errors, blur } = await inEditor(),
+    raw = view.editor.getValue();
+  const idx = raw.lastIndexOf("事实");
+  const check = (color) =>
+    assert.deepEqual(
+      widget.decorations.map((r) => [r.from, r.to, r.props.class]),
+      [[idx, idx + 2, "readmark-draft-" + color]],
+    );
+  await plugin.show(view, [90, 90]);
+  check("yellow");
+  const bar = plugin.bar,
+    box = bar.querySelector("textarea");
+  blur();
+  box.value = "这句话";
+  check("yellow");
+  for (const c of [
+    "blue",
+    "pink",
+    "orange",
+    "yellow",
+    "purple",
+    "green",
+    "red",
+  ]) {
+    bar.querySelector(".readmark-" + c).onclick();
+    check(c);
+    await plugin.sync();
+    check(c);
+    assert.equal(box.value, "这句话");
+  }
+  assert.equal(files.size, 0);
+  await box.onkeydown(keyEvent({ key: "Escape" }));
+  assert.equal(widget.decorations.length, 0);
+  assert.equal(files.size, 0);
+  assert.equal((await plugin.open(view)).raw, raw);
+  assert.deepEqual(errors, []);
+  plugin.onunload();
+});
+await test("编辑模式加粗处保存，修改原高亮颜色后取消，恢复已存颜色", async () => {
+  const { plugin, view, widget, select, blur, files, errors } =
+    await inEditor();
+  select(4);
+  await plugin.show(view, [100, 100]);
+  plugin.bar.querySelector(".readmark-blue").onclick();
+  blur();
+  const area = plugin.bar.querySelector("textarea");
+  area.value = "想法";
+  await area.onkeydown(keyEvent());
+  const b = await plugin.open(view);
+  assert.equal(b.items[0].quote, "事实");
+  assert.equal(b.items[0].comment, "想法");
+  assert.equal(files.size, 1);
+  assert.equal(widget.decorations.length, 1);
+  assert.equal(widget.decorations[0].props.class, "readmark-blue");
+  select(4);
+  await plugin.show(view, [100, 100]);
+  plugin.bar.querySelector(".readmark-red").onclick();
+  assert.deepEqual(
+    widget.decorations.map((r) => r.props.class),
+    ["readmark-draft-red"],
+  );
+  plugin.closeBar();
+  assert.deepEqual(
+    widget.decorations.map((r) => r.props.class),
+    ["readmark-blue"],
+  );
+  assert.equal(b.items[0].color, "blue");
+  assert.deepEqual(errors, []);
+  plugin.onunload();
+});
+await test("连续编辑 → 阅读 → 编辑，每次选区仅由当前视图预览", async () => {
+  const { plugin, view, v, widget, files, errors } = await inEditor(),
+    paint = new Map();
+  v.document.defaultView.CSS = { highlights: paint };
+  v.document.defaultView.Highlight = class {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  };
+  await plugin.show(view, [100, 100]);
+  assert.equal(widget.decorations.length, 1);
+  view.getMode = () => "preview";
+  await plugin.sync();
+  assert.equal(plugin.bar, null);
+  const i = v.text.lastIndexOf("事实");
+  v.document.getSelection = () => ({
+    rangeCount: 1,
+    isCollapsed: false,
+    anchorNode: v.root.firstChild,
+    focusNode: v.root.firstChild,
+    getRangeAt: () => v.range(i, i + 2),
+  });
+  await plugin.show(view, [90, 90]);
+  plugin.bar.querySelector(".readmark-blue").onclick();
+  assert.equal(paint.get("readmark-draft-blue").ranges[0].quote(), "事实");
+  view.getMode = () => "source";
+  await plugin.sync();
+  assert.equal(plugin.bar, null);
+  assert.equal(paint.size, 0);
+  assert.equal(widget.decorations.length, 0);
+  await plugin.show(view, [90, 90]);
+  plugin.bar.querySelector(".readmark-green").onclick();
+  assert.equal(widget.decorations[0].props.class, "readmark-draft-green");
+  plugin.closeBar();
+  assert.equal(widget.decorations.length, 0);
+  assert.equal(files.size, 0);
+  assert.deepEqual(errors, []);
+  plugin.onunload();
+});
+await test("阅读预览、正式高亮和跳转仅设底色，编辑七色独立显示", () => {
+  const css = fs.readFileSync("styles.css", "utf8");
+  const check = (name) =>
+    assert.match(
+      css.split("::highlight(readmark-" + name + "){")[1].split("}")[0],
+      /^background-color:#[a-f0-9]{8};?$/i,
+    );
+  for (const c of [
+    "blue",
+    "pink",
+    "orange",
+    "yellow",
+    "purple",
+    "green",
+    "red",
+  ]) {
+    assert.ok(
+      css.includes(".cm-content .readmark-draft-" + c + "{background-color:"),
+    );
+    check("draft-" + c);
+    check(c);
+  }
+  check("focus");
+});
+await test("Markdown sidecar keeps multi-line text, delimiters, block ids and notes outside the managed section", () => {
+  const raw = "甲与乙。第二句。",
+    b = init(raw),
+    text = "第一行\n\n%% readmark:end %%\n---\n& &#37;&#37;\n> 引用";
+  const id = b.mark([0, 1], "red", text);
+  b.mark([2, 3], "blue", "");
+  const md = b.md + "\n手写尾注\n";
+  const c = new Book(
+    b.path,
+    raw,
+    md.replace("## 整篇思考", "## 整篇思考\n\n手写想法"),
+  );
+  assert.equal(c.items.length, 2);
+  assert.equal(c.items[0].comment, text);
+  assert.equal(c.items[0].id, id);
+  c.remove(c.items[1].id);
+  c.setComment(id, "pink", text);
+  assert.ok(c.md.includes("手写想法"));
+  assert.ok(c.md.endsWith("手写尾注\n"));
+  assert.equal(reload(c).items[0].comment, text);
+  c.remove(id);
+  assert.equal(reload(c).items.length, 0);
+});
+await test("Reject malformed, duplicated and foreign data without overwriting the file", () => {
+  const b = init("原文");
+  b.mark([0, 1], "green", "想法");
+  assert.throws(() => new Book("另一个文件.md", b.raw, b.md));
+  assert.throws(() => new Book(b.path, b.raw, b.md + b.md));
+  assert.throws(
+    () => new Book(b.path, b.raw, b.md.replace("readmark:end", "missing")),
+  );
+  assert.throws(
+    () => new Book(b.path, b.raw, b.md.replace('"green"', '"unknown"')),
+  );
+});
+await test("Trial import keeps ids and does not rewrite a sidecar on open", async () => {
+  const b = init("甲乙丙");
+  b.mark([1, 2], "yellow", "旧想法");
+  const { quote, comment, ...fields } = b.items[0];
+  const legacy = [
+    "---",
+    "aliases: []",
+    "---",
+    "## 原文批注",
+    "",
+    "> " + quote,
+    "",
+    "^" + fields.id,
+    "",
+    "> [!note] 我的想法",
+    "> " + comment,
+    "",
+    "^" + fields.commentBlockId,
+    "",
+    "%% marglow:system:start %%",
+    "%%",
+    "marglow:record " + fields.id,
+    JSON.stringify(fields),
+    "%%",
+    "%% marglow:system:end %%",
+    "",
+    "%% bridge-v1",
+    "annotation_schema: 2",
+    "annotation_document_id: doc-sample",
+    'annotation_source: "[[练习.md]]"',
+    "annotation_source_type: markdown",
+    "%%",
+    "",
+  ].join("\n");
+  const restored = new Book(b.path, b.raw, legacy);
+  await restored.save(() => assert.fail("unexpected write"));
+  assert.equal(restored.md, legacy);
+  assert.equal(restored.items[0].comment, comment);
+  restored.setComment(fields.id, "orange", "新想法");
+  assert.ok(restored.md.includes("readmark:begin:1"));
+  assert.equal(reload(restored).items[0].id, fields.id);
+  assert.equal(reload(restored).items[0].comment, "新想法");
+});
+console.log("通过 " + c + " 项，临时模拟库 " + dir);
