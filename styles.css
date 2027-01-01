@@ -175,3 +175,21 @@
  .rmk-field .rmk-value{grid-column:2/4;grid-row:2}
  .rmk-field.rmk-columns{display:none}
 }
+body button.rmk-touch-action{
+ position:fixed;z-index:10990;right:16px;bottom:calc(var(--rmk-keyboard,0px) + env(safe-area-inset-bottom,0px) + 64px);
+ min-height:44px;padding:0 22px;border:1px solid var(--background-modifier-border);border-radius:24px;
+ color:var(--text-on-accent,#fff);background:var(--interactive-accent,#5368c7);box-shadow:var(--shadow-s);font-weight:600;
+ touch-action:manipulation;user-select:none;-webkit-user-select:none;
+}
+.readmark-toolbar.rmk-sheet{
+ margin:auto;left:0;right:0;bottom:var(--rmk-keyboard,0px);width:min(100%,520px);max-height:var(--rmk-visible,75vh);
+ border-radius:18px 18px 0 0;padding:14px 16px max(12px,env(safe-area-inset-bottom,0px));overflow:auto;overscroll-behavior:contain;
+}
+.rmk-touch-quote{border-left:3px solid var(--text-accent);padding-left:9px;margin:0 0 12px;font-size:14px;line-height:1.45;max-height:3em;overflow:auto;color:var(--text-muted);overflow-wrap:anywhere}
+.rmk-sheet .rmk-picker,body.is-mobile .rmk-compose .rmk-picker{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));justify-items:center;gap:4px;padding:4px}
+.rmk-sheet .rmk-picker button.readmark-dot,body.is-mobile .rmk-picker button.readmark-dot{width:min(100%,36px);height:auto;aspect-ratio:1}
+.rmk-sheet .rmk-foot button,body.is-mobile .rmk-compose .rmk-foot button{min-width:72px;height:42px;font-size:15px}
+.readmark-toolbar.rmk-sheet textarea.rmk-input{font-size:16px;min-height:52px;height:72px}
+body.is-mobile .rmk-card .rmk-row button{min-width:36px;height:36px}
+.rmk-overlay{z-index:3;position:fixed;pointer-events:none;overflow:hidden}
+.rmk-overlay span{position:absolute;pointer-events:none;background:var(--rmk-accent);opacity:.38;border-radius:2px}

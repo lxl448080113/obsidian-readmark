@@ -5,6 +5,13 @@ const END = "\n%% readmark:end %%";
 const CHECK = "\n%% readmark:anchor ";
 const COMMENT = "\n\n> [!note] 我的想法\n";
 const jsonLine = (data) => JSON.stringify(data).replaceAll("%", "\\u0025");
+// Some embedded WebViews only expose getRandomValues.
+function newBlockId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join("");
+}
 function freshHeader(path, fields = defaultFields()) {
   invariant(!/[\r\n]/.test(path), INVALID);
   const stem = path.slice(0, -3);
@@ -225,8 +232,8 @@ class Book {
       return pos && pos[0] === at[0] && pos[1] === at[1];
     });
     const identity = old ?? {
-      id: "ann-" + crypto.randomUUID(),
-      commentBlockId: "comment-" + crypto.randomUUID(),
+      id: "ann-" + newBlockId(),
+      commentBlockId: "comment-" + newBlockId(),
       createdAt: now,
     };
     const item = {

@@ -1,5 +1,5 @@
 // ReadMark plugin integration
-const { Plugin, MarkdownView, Notice } = require("obsidian");
+const { Plugin, MarkdownView, Notice, Platform } = require("obsidian");
 
 const { ItemView, Modal, setIcon, PluginSettingTab } = require("obsidian");
 const PANEL = "readmark-panel";
@@ -35,6 +35,7 @@ function composer(
     cancel,
     onColor,
     modal = false,
+    touch = !!Platform?.isMobile,
   },
 ) {
   const panel = ui(root, "div", "rmk-compose");
@@ -61,7 +62,7 @@ function composer(
       color = c;
       refresh();
       onColor?.(c);
-      box.focus({ preventScroll: true });
+      if (!touch) box.focus({ preventScroll: true });
     };
     return btn;
   });
@@ -80,7 +81,11 @@ function composer(
   box.placeholder = "写下想法，留空只高亮";
   box.setAttribute("aria-label", "批注内容");
   const foot = ui(panel, "div", "rmk-foot");
-  ui(foot, "span", "rmk-tip", "回车保存 · Shift + 回车换行");
+  if (touch) {
+    const exit = ui(foot, "button", "rmk-cancel", "取消");
+    exit.type = "button";
+    exit.onclick = cancel;
+  } else ui(foot, "span", "rmk-tip", "回车保存 · Shift + 回车换行");
   const ok = ui(foot, "button", "mod-cta rmk-save", "保存");
   ok.type = "button";
   let composing = false;
@@ -109,7 +114,7 @@ function composer(
       cancel();
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (!touch && e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (!e.repeat) return ok.onclick();
     }
@@ -140,7 +145,7 @@ class CommentDialog extends (Modal || class {}) {
         if (await host.commit(b)) this.close();
       },
     });
-    input.focus();
+    if (!Platform?.isMobile) input.focus();
   }
 }
 class AnnotationView extends (ItemView || class {}) {
@@ -345,6 +350,7 @@ module.exports = class ReadMark extends Plugin {
       v = leaf.view;
     }
     if (!v?.file || v.file.path !== b.path) return;
+    if (this.touch) w.rightSplit?.collapse?.();
     this.lastSource = b.path;
     this.focusId = id;
     this.panel?.focusCard(id, true);
@@ -373,6 +379,10 @@ module.exports = class ReadMark extends Plugin {
             behavior: "smooth",
           });
           const win = root.ownerDocument.defaultView;
+          if (!hasHighlights(win)) {
+            await this.sync();
+            return;
+          }
           const flash = new win.Highlight(rg);
           win.CSS.highlights.set("readmark-focus", flash);
           setTimeout(() => {
@@ -458,6 +468,7 @@ module.exports = class ReadMark extends Plugin {
     this.stopped = false;
     const host = this;
     const doc = this.app.workspace.containerEl?.ownerDocument ?? document;
+    if (Platform?.isMobile) this.touch = new TouchSelection(this, doc);
     if (this.registerView) {
       this.registerView(PANEL, (leaf) => new AnnotationView(leaf, this));
       this.addRibbonIcon(
@@ -474,6 +485,7 @@ module.exports = class ReadMark extends Plugin {
         if (
           !this.stopped &&
           !this.app.workspace.getLeavesOfType(PANEL).length &&
+          !this.touch &&
           !this.settings.opened
         ) {
           await this.revealPanel();
@@ -491,6 +503,7 @@ module.exports = class ReadMark extends Plugin {
             this.update({ view, state: view.state, docChanged: false });
           }
           update(update) {
+            if (update.selectionSet || update.docChanged) host.touch?.queue();
             if (
               !update.docChanged &&
               update.transactions &&
@@ -583,31 +596,33 @@ module.exports = class ReadMark extends Plugin {
     this.registerMarkdownPostProcessor(() => {
       refresh();
     });
-    this.registerDomEvent(doc, "mousedown", (e) => {
-      clearTimeout(this.selectionTimer);
-      if (!this.bar?.contains(e.target)) this.closeBar();
-    });
-    this.registerDomEvent(doc, "mouseup", (e) => {
-      if (e.button !== 0 || this.bar?.contains(e.target)) return;
-      const v = this.active();
-      if (!v || !v.containerEl.contains(e.target)) return;
-      // A mode toggle is inside the Markdown leaf, but is not a selection.
-      const mode = v.getMode(),
-        file = v.file;
-      if (
-        !e.target?.closest?.(
-          mode === "source" ? ".cm-editor" : ".markdown-preview-view",
+    if (!this.touch) {
+      this.registerDomEvent(doc, "mousedown", (e) => {
+        clearTimeout(this.selectionTimer);
+        if (!this.bar?.contains(e.target)) this.closeBar();
+      });
+      this.registerDomEvent(doc, "mouseup", (e) => {
+        if (e.button !== 0 || this.bar?.contains(e.target)) return;
+        const v = this.active();
+        if (!v || !v.containerEl.contains(e.target)) return;
+        // A mode toggle is inside the Markdown leaf, but is not a selection.
+        const mode = v.getMode(),
+          file = v.file;
+        if (
+          !e.target?.closest?.(
+            mode === "source" ? ".cm-editor" : ".markdown-preview-view",
+          )
         )
-      )
-        return;
-      const pos = [e.clientX, e.clientY];
-      this.pick(v, e);
-      clearTimeout(this.selectionTimer);
-      this.selectionTimer = setTimeout(() => {
-        if (v === this.active() && file === v.file && mode === v.getMode())
-          this.show(v, pos).catch((e) => this.warn(e));
-      }, 30);
-    });
+          return;
+        const pos = [e.clientX, e.clientY];
+        this.pick(v, e);
+        clearTimeout(this.selectionTimer);
+        this.selectionTimer = setTimeout(() => {
+          if (v === this.active() && file === v.file && mode === v.getMode())
+            this.show(v, pos).catch((e) => this.warn(e));
+        }, 30);
+      });
+    }
     this.app.workspace.onLayoutReady(refresh);
     this.registerDomEvent(doc, "keydown", (e) => {
       if (e.key === "Escape" && !e.isComposing) this.closeBar();
@@ -617,6 +632,7 @@ module.exports = class ReadMark extends Plugin {
       "scroll",
       (e) => {
         if (
+          this.touch ||
           !this.bar ||
           this.bar.contains(e.target) ||
           this.panel?.contentEl?.contains(e.target)
@@ -752,7 +768,30 @@ module.exports = class ReadMark extends Plugin {
     this.saves.then(() => this.panel?.render());
     return this.saves;
   }
+  redrawFallback() {
+    if (
+      this.overlayFrame ||
+      this.stopped ||
+      (!this.overlayData && !this.draft?.layer)
+    )
+      return;
+    const win = this.touch?.win || this.draft?.win;
+    if (!win?.requestAnimationFrame) return;
+    this.overlayFrame = win.requestAnimationFrame(() => {
+      this.overlayFrame = null;
+      if (this.stopped) return;
+      const data = this.overlayData;
+      if (data) {
+        this.overlayLayer?.remove();
+        this.overlayLayer = overlay(data.root, data.groups);
+      }
+      if (this.draft?.layer) this.previewDraft(this.draft.range);
+    });
+  }
   clear() {
+    this.overlayLayer?.remove();
+    this.overlayLayer = null;
+    this.overlayData = null;
     for (const [win, names] of this.paints)
       for (const n of names) win.CSS.highlights.delete(n);
     this.paints.clear();
@@ -760,6 +799,7 @@ module.exports = class ReadMark extends Plugin {
   async sync() {
     this.clear();
     const v = this.active();
+    if (this.touch?.snapshot && !this.touch.valid(v)) this.touch.reset();
     const draft = this.draft;
     if (
       draft &&
@@ -810,6 +850,11 @@ module.exports = class ReadMark extends Plugin {
       byColor.get(r.color).push(rg);
     }
     this.clear();
+    if (!hasHighlights(win)) {
+      this.overlayData = { root, groups: byColor };
+      this.overlayLayer = overlay(root, byColor);
+      return;
+    }
     const names = [];
     this.paints.set(win, names);
     for (const [color, ranges] of byColor) {
@@ -829,7 +874,16 @@ module.exports = class ReadMark extends Plugin {
     if (d.mode === "source") return this.redrawEditorDraft(d);
     const win = d.win,
       registry = win.CSS?.highlights;
-    if (!registry || !win.Highlight) return;
+    if (!hasHighlights(win)) {
+      d.layer?.remove();
+      d.layer = null;
+      if (range)
+        d.layer = overlay(
+          d.view.containerEl.querySelector(".markdown-preview-view"),
+          [[d.color, [range]]],
+        );
+      return;
+    }
     if (d.key) registry.delete(d.key);
     d.key = null;
     if (!range) return;
@@ -840,18 +894,36 @@ module.exports = class ReadMark extends Plugin {
   }
   closeBar() {
     const d = this.draft;
+    d?.layer?.remove();
     if (d?.key) d.win.CSS.highlights.delete(d.key);
     this.draft = null;
     this.bar?.remove();
     this.bar = null;
     if (d?.mode === "source" && !this.stopped) this.redrawEditorDraft(d);
   }
-  async show(v, [x, y]) {
+  async show(v, [x, y], snapshot = null) {
     const b = await this.open(v);
     if (!b || this.active() !== v || v.file.path !== b.path) return;
     const doc = v.containerEl.ownerDocument;
     let at, range;
-    if (v.getMode() === "source") {
+    if (snapshot) {
+      invariant(
+        this.touch.valid(v, snapshot) && snapshot.book === b,
+        "选区已经过期，请重新选择正文",
+      );
+      at = snapshot.at;
+      range = snapshot.range;
+      if (range)
+        range = toDOM(
+          project(b.raw),
+          domIndex(v.containerEl.querySelector(".markdown-preview-view")),
+          ...at,
+        );
+      invariant(
+        snapshot.mode === "source" || range,
+        "请在当前页面重新选择正文",
+      );
+    } else if (v.getMode() === "source") {
       const e = v.editor;
       if (!e.somethingSelected()) return;
       invariant(b.raw === e.getValue(), "等待文档同步后请重新选择");
@@ -877,6 +949,7 @@ module.exports = class ReadMark extends Plugin {
       invariant(range, "当前段落无法定位，请重新选择正文");
     }
     const initialMode = v.getMode(),
+      originalFile = v.file,
       rev = b.raw,
       old = b.marks().find((x) => x.at && String(x.at) === String(at))?.r;
     this.closeBar();
@@ -897,6 +970,11 @@ module.exports = class ReadMark extends Plugin {
       color,
       range,
     };
+    if (this.touch) {
+      bar.classList.add("rmk-sheet");
+      ui(bar, "div", "rmk-touch-quote", project(b.raw).text.slice(...at));
+      this.touch.fit();
+    }
     this.previewDraft(range);
     composer(bar, {
       colors: this.settings.colors,
@@ -909,8 +987,17 @@ module.exports = class ReadMark extends Plugin {
         this.previewDraft(this.draft.range);
       },
       save: async (color, comment) => {
+        // A sync or an editor transaction may have arrived while typing.
+        const currentText =
+          this.touch && initialMode !== "source"
+            ? (await this.app.vault.read(originalFile)).replace(/\r\n?/g, "\n")
+            : initialMode === "source"
+              ? v.editor.getValue()
+              : rev;
         invariant(
           this.bar === bar &&
+            currentText === rev &&
+            v.file === originalFile &&
             b.raw === rev &&
             v === this.active() &&
             v.file.path === b.path &&
@@ -937,6 +1024,7 @@ module.exports = class ReadMark extends Plugin {
         }
       },
     });
+    if (this.touch) return;
     const w = doc.defaultView,
       ww = w.innerWidth || 1024,
       wh = w.innerHeight || 768;
@@ -955,6 +1043,7 @@ module.exports = class ReadMark extends Plugin {
   onunload() {
     clearTimeout(this.selectionTimer);
     this.stopped = true;
+    this.touch?.reset();
     this.closeBar();
     this.clear();
     clearTimeout(this.tick);

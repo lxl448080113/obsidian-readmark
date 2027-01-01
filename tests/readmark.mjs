@@ -533,7 +533,7 @@ await test("分两次操作先删后输入，不猜测同位新文字属于旧�
   assert.equal(display(b, id), null);
   assert.equal(b.items[0].quote, "支持");
 });
-function fixture(raw = "甲乙丙丁") {
+function fixture(raw = "甲乙丙丁", mobile = false) {
   const module = { exports: {} },
     v = doc(raw),
     file = { path: "子目录/验证.md", extension: "md" },
@@ -542,6 +542,7 @@ function fixture(raw = "甲乙丙丁") {
     errors = [];
   const mocks = {
     obsidian: {
+      Platform: { isMobile: mobile },
       Plugin: class {
         registerEditorExtension() {}
         register() {}
@@ -1457,5 +1458,251 @@ await test("新增自定义字段并修改、停用，跨会话设置保留", as
   await get('[aria-label="删除属性 · 位置"]').onclick();
   assert.equal(saved.fields.length, 4);
   plugin.onunload();
+});
+async function mobileFixture(mode = "preview", legacy = false) {
+  const ctx = fixture("甲乙丙丁", true);
+  const { plugin, view, v } = ctx;
+  const win = v.document.defaultView,
+    paint = new Map(),
+    events = {},
+    commands = {},
+    cleanup = [];
+  win.innerHeight = 760;
+  const viewport = new win.EventTarget();
+  win.visualViewport = viewport;
+  viewport.height = 740;
+  viewport.offsetTop = 0;
+  win.CSS = legacy ? undefined : { highlights: paint };
+  win.Highlight = legacy
+    ? undefined
+    : class {
+        constructor(...r) {
+          this.ranges = r;
+        }
+      };
+  view.getMode = () => mode;
+  view.containerEl.contains = (n) => v.root.contains(n);
+  v.root.getBoundingClientRect = () => ({
+    top: 0,
+    left: 0,
+    bottom: 540,
+    width: 360,
+    height: 540,
+  });
+  const create = v.document.createRange;
+  v.document.createRange = () => ({
+    ...create(),
+    getClientRects: () => [
+      { top: 40, bottom: 56, left: 20, height: 16, width: 22 },
+    ],
+  });
+  const select = (i = 1, len = 2) => {
+    v.document.getSelection = () => ({
+      rangeCount: 1,
+      isCollapsed: len === 0,
+      anchorNode: v.root.firstChild,
+      focusNode: v.root.firstChild,
+      getRangeAt: () => v.range(i, i + len),
+    });
+    view.editor.somethingSelected = () => len > 0;
+    view.editor.getCursor = (k) => (k === "from" ? i : i + len);
+  };
+  select();
+  plugin.registerDomEvent = (node, name, cb) => {
+    (events[name] ??= []).push(cb);
+  };
+  plugin.addCommand = (cmd) => (commands[cmd.id] = cmd.callback);
+  plugin.register = (cb) => cleanup.push(cb);
+  plugin.loadData = async () => ({
+    opened: true,
+    colors: ["rose", "teal"],
+    defaultColor: "teal",
+  });
+  await plugin.onload();
+  await plugin.sync();
+  return {
+    ...ctx,
+    paint,
+    events,
+    commands,
+    select,
+    win,
+    viewport,
+    switchTo: async (next) => {
+      mode = next;
+      await plugin.sync();
+    },
+    close: () => {
+      plugin.onunload();
+      cleanup.forEach((cb) => cb());
+    },
+    emit: (name, params = {}) =>
+      events[name].forEach((cb) => cb({ target: v.root, ...params })),
+    wait: () => new Promise((r) => setTimeout(r, 215)),
+  };
+}
+for (const mode of ["source", "preview"]) {
+  await test(
+    "移动端 " + mode + " · 触摸选字、拖动手柄、输入保留、高亮保存并切换视图",
+    async () => {
+      const {
+        plugin,
+        view,
+        select,
+        emit,
+        wait,
+        paint,
+        files,
+        errors,
+        switchTo,
+        close,
+      } = await mobileFixture(mode);
+      emit("touchend");
+      select(2, 2);
+      emit("selectionchange");
+      await wait();
+      assert.ok(plugin.touch.chip);
+      assert.ok(!plugin.bar);
+      await plugin.touch.chip.onclick();
+      assert.equal(
+        plugin.bar.querySelector(".rmk-touch-quote").textContent,
+        "丙丁",
+      );
+      assert.equal(plugin.bar.querySelectorAll(".readmark-dot").length, 2);
+      const box = plugin.bar.querySelector("textarea");
+      select(0, 0);
+      emit("selectionchange");
+      plugin.bar.querySelector(".readmark-rose").onclick();
+      box.value = "第一行\n第二行";
+      await box.onkeydown(keyEvent());
+      assert.equal(files.size, 0);
+      emit("scroll");
+      assert.equal(box.value, "第一行\n第二行");
+      if (mode === "preview")
+        assert.equal(
+          paint.get("readmark-draft-rose").ranges[0].quote(),
+          "丙丁",
+        );
+      await plugin.bar.querySelector(".rmk-save").onclick();
+      assert.equal(plugin.bar, null);
+      assert.equal(files.size, 1);
+      const book = await plugin.open(view);
+      assert.equal(book.items[0].quote, "丙丁");
+      assert.equal(book.items[0].comment, "第一行\n第二行");
+      await switchTo(mode === "source" ? "preview" : "source");
+      assert.equal(display(reload(book), book.items[0].id), "丙丁");
+      assert.equal(view.editor.getValue(), "甲乙丙丁");
+      if (mode === "source")
+        assert.equal(paint.get("readmark-rose").ranges[0].quote(), "丙丁");
+      assert.deepEqual(errors, []);
+      close();
+    },
+  );
+  await test(
+    "移动端 " + mode + " · 命令入口、软键盘视口变化、取消时零写入",
+    async () => {
+      const { plugin, commands, viewport, win, files, close } =
+        await mobileFixture(mode);
+      await commands["annotate-selection"]();
+      assert.ok(plugin.bar.classList.contains("rmk-sheet"));
+      viewport.height = 390;
+      viewport.offsetTop = 12;
+      viewport.dispatchEvent(new win.Event("resize"));
+      assert.equal(
+        plugin.bar.style.getPropertyValue("--rmk-keyboard"),
+        "358px",
+      );
+      assert.equal(plugin.bar.style.getPropertyValue("--rmk-visible"), "372px");
+      plugin.bar.querySelector(".rmk-cancel").onclick();
+      assert.equal(plugin.bar, null);
+      assert.equal(files.size, 0);
+      close();
+    },
+  );
+}
+await test("移动端不在切换后的视图或失效选区写入", async () => {
+  const { plugin, files, errors, emit, wait, switchTo, close } =
+    await mobileFixture();
+  emit("selectionchange");
+  await wait();
+  const button = plugin.touch.chip;
+  await switchTo("source");
+  assert.ok(!plugin.touch.chip);
+  await button.onclick();
+  assert.equal(files.size, 0);
+  assert.ok(!plugin.bar);
+  assert.equal(errors.length, 1);
+  close();
+});
+await test("移动端无 CSS 高亮接口，备用图层可预览、保存、切换并清除", async () => {
+  const { plugin, view, commands, errors, switchTo, close } =
+    await mobileFixture("preview", true);
+  await commands["annotate-selection"]();
+  assert.equal(plugin.draft.layer.children.length, 1);
+  await plugin.bar.querySelector(".rmk-save").onclick();
+  assert.equal(plugin.overlayLayer.children.length, 1);
+  assert.equal(plugin.overlayLayer.firstChild.className, "rmk-teal");
+  await switchTo("source");
+  assert.equal(plugin.overlayLayer, null);
+  await switchTo("preview");
+  assert.equal(plugin.overlayLayer.children.length, 1);
+  assert.equal(view.editor.getValue(), "甲乙丙丁");
+  assert.deepEqual(errors, []);
+  close();
+});
+await test("移动端空选区不误弹，关闭插件时清理待处理事件", async () => {
+  const { plugin, select, emit, wait, close, v } = await mobileFixture();
+  select(1, 0);
+  emit("selectionchange");
+  await wait();
+  assert.ok(!plugin.touch.chip);
+  select();
+  emit("selectionchange");
+  close();
+  await wait();
+  assert.ok(!v.document.querySelector(".rmk-touch-action"));
+});
+for (const mode of ["source", "preview"]) {
+  await test(
+    "移动端 " + mode + " · 原文在撰写期间被修改时拒绝写入并保留草稿",
+    async () => {
+      const { plugin, view, files, commands, errors, close } =
+        await mobileFixture(mode);
+      await commands["annotate-selection"]();
+      plugin.bar.querySelector("textarea").value = "先留下这句话";
+      view.editor.getValue = () => "新的正文";
+      await plugin.bar.querySelector(".rmk-save").onclick();
+      assert.equal(files.size, 0);
+      assert.equal(plugin.bar.querySelector("textarea").value, "先留下这句话");
+      assert.match(errors[0], /原文已经变化/);
+      close();
+    },
+  );
+  await test(
+    "移动端 " + mode + " · 快速拖动后立刻点批注，采用最新选区",
+    async () => {
+      const { plugin, select, emit, wait, close } = await mobileFixture(mode);
+      emit("selectionchange");
+      await wait();
+      select(0, 1);
+      emit("selectionchange");
+      await plugin.touch.chip.onclick();
+      assert.equal(
+        plugin.bar.querySelector(".rmk-touch-quote").textContent,
+        "甲",
+      );
+      close();
+    },
+  );
+}
+await test("旧版内嵌浏览器可以生成批注标识并重新读取", async () => {
+  const CompatBook = Function(
+    "crypto",
+    bundle.split("// ReadMark plugin integration")[0] + ";return Book",
+  )({ getRandomValues: (a) => crypto.getRandomValues(a) });
+  const b = new CompatBook("书.md", "文字");
+  b.mark([0, 1], "red", "批注");
+  assert.match(b.items[0].id, /^ann-[a-f0-9]{32}$/);
+  assert.equal(reload(b).items[0].comment, "批注");
 });
 console.log("通过 " + c + " 项，临时模拟库 " + dir);
