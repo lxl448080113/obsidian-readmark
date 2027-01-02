@@ -2,12 +2,12 @@
 
 Highlight a passage in Obsidian and write down the thought it sparked. ReadMark shows the same highlights in Live Preview and Reading view, and saves your comments in a separate Markdown note. It leaves the source text untouched.
 
-**0.6.0 touch prototype · Obsidian 1.16.2 or later · Chinese interface**
+**0.6.1 touch prototype · Obsidian 1.16.2 or later · Chinese interface**
 [中文说明](#中文说明)
 
 ## Mobile trial
 
-Use a separate test vault. Native iOS and Android testing is still pending. Long press ordinary text in Reading view or Live Preview, adjust the handles, then tap **批注**. Check the excerpt in the bottom sheet and pick a color. Enter adds a line break. Tap **保存** to save or **取消** to discard. **批注选中文字** is also available as a command. Open the sidebar manually with **打开批注栏**. Verify system selection menus, keyboard overlap and orientation changes on your device.
+Use a separate test vault. Native iOS and Android testing is still pending. Long press ordinary text in Reading view or Live Preview, adjust the handles, then tap **批注**. Check the excerpt in the panel at the top of the screen and pick a color. The panel stays there while you type. Enter adds a line break. Tap **保存** to save or **取消** to discard. **批注选中文字** is also available as a command. Open the sidebar manually with **打开批注栏**. Verify system selection menus, keyboard overlap and orientation changes on your device.
 
 ## Annotate a passage on desktop
 
@@ -41,7 +41,7 @@ Use the bundled test vault or a fresh copy of its plugin folder. Place `main.js`
 
 ## 中文说明
 
-**移动端原型**　请先在独立体验库测试。长按普通正文，拖动选区手柄，点「批注」。核对底部的摘录，选颜色，写下想法，再点「保存」。留空只高亮，回车换行，点「取消」放弃。也可以选字后调用「批注选中文字」。用「打开批注栏」查看列表。iOS 和 Android 尚待真机验证，重点检查系统选区菜单、键盘遮挡和旋转屏幕。
+**移动端原型**　请先在独立体验库测试。长按普通正文，拖动选区手柄，点「批注」。在屏幕顶部的批注框里核对摘录，选颜色，写下想法，再点「保存」。输入时批注框停留在上方。留空只高亮，回车换行，点「取消」放弃。也可以选字后调用「批注选中文字」。用「打开批注栏」查看列表。iOS 和 Android 尚待真机验证，重点检查系统选区菜单、键盘遮挡和旋转屏幕。
 
 **桌面端**　读到一句有感触的话，选中文字，挑一个颜色，写下想法，按回车保存。留空就只高亮。换行用 **Shift + 回车**，取消用 **Esc**。在实时预览和阅读视图之间切换，依然能看到同一组批注。
 

@@ -1605,14 +1605,27 @@ for (const mode of ["source", "preview"]) {
         await mobileFixture(mode);
       await commands["annotate-selection"]();
       assert.ok(plugin.bar.classList.contains("rmk-sheet"));
+      const bar = plugin.bar;
+      const box = bar.querySelector("textarea");
+      box.value = "打字时不丢失";
+      assert.equal(bar.style.getPropertyValue("--rmk-view-top"), "0px");
+      assert.ok(!bar.classList.contains("rmk-compact"));
       viewport.height = 390;
       viewport.offsetTop = 12;
       viewport.dispatchEvent(new win.Event("resize"));
-      assert.equal(
-        plugin.bar.style.getPropertyValue("--rmk-keyboard"),
-        "358px",
-      );
-      assert.equal(plugin.bar.style.getPropertyValue("--rmk-visible"), "372px");
+      assert.equal(bar.style.getPropertyValue("--rmk-view-top"), "12px");
+      assert.equal(bar.style.getPropertyValue("--rmk-visible"), "390px");
+      assert.ok(!bar.style.getPropertyValue("--rmk-keyboard"));
+      assert.ok(bar.classList.contains("rmk-compact"));
+      viewport.offsetTop = 76;
+      viewport.dispatchEvent(new win.Event("scroll"));
+      assert.equal(bar.style.getPropertyValue("--rmk-view-top"), "76px");
+      viewport.offsetTop = -4;
+      viewport.height = 740;
+      viewport.dispatchEvent(new win.Event("resize"));
+      assert.equal(bar.style.getPropertyValue("--rmk-view-top"), "0px");
+      assert.ok(!bar.classList.contains("rmk-compact"));
+      assert.equal(plugin.bar.querySelector("textarea").value, "打字时不丢失");
       plugin.bar.querySelector(".rmk-cancel").onclick();
       assert.equal(plugin.bar, null);
       assert.equal(files.size, 0);
@@ -1620,6 +1633,37 @@ for (const mode of ["source", "preview"]) {
     },
   );
 }
+await test("移动端无可视视口接口时仍靠顶部，并随窗口缩小切换紧凑布局", async () => {
+  const { plugin, win, commands, close } = await mobileFixture();
+  const viewport = win.visualViewport;
+  win.visualViewport = undefined;
+  await commands["annotate-selection"]();
+  assert.equal(plugin.bar.style.getPropertyValue("--rmk-view-top"), "0px");
+  assert.equal(plugin.bar.style.getPropertyValue("--rmk-visible"), "760px");
+  win.innerHeight = 250;
+  win.dispatchEvent(new win.Event("resize"));
+  assert.equal(plugin.bar.style.getPropertyValue("--rmk-visible"), "250px");
+  assert.ok(plugin.bar.classList.contains("rmk-compact"));
+  win.visualViewport = viewport;
+  close();
+});
+await test("置顶只作用于批注框，打开前的批注入口仍避开已知键盘区域", async () => {
+  const { plugin, viewport, win, emit, wait, close } =
+    await mobileFixture("source");
+  emit("touchend");
+  await wait();
+  viewport.height = 390;
+  viewport.offsetTop = 12;
+  viewport.dispatchEvent(new win.Event("resize"));
+  assert.equal(
+    plugin.touch.chip.style.getPropertyValue("--rmk-keyboard"),
+    "358px",
+  );
+  await plugin.touch.chip.onclick();
+  assert.ok(!plugin.touch.chip);
+  assert.equal(plugin.bar.style.getPropertyValue("--rmk-view-top"), "12px");
+  close();
+});
 await test("移动端不在切换后的视图或失效选区写入", async () => {
   const { plugin, files, errors, emit, wait, switchTo, close } =
     await mobileFixture();

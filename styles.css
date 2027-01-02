@@ -182,14 +182,26 @@ body button.rmk-touch-action{
  touch-action:manipulation;user-select:none;-webkit-user-select:none;
 }
 .readmark-toolbar.rmk-sheet{
- margin:auto;left:0;right:0;bottom:var(--rmk-keyboard,0px);width:min(100%,520px);max-height:var(--rmk-visible,75vh);
- border-radius:18px 18px 0 0;padding:14px 16px max(12px,env(safe-area-inset-bottom,0px));overflow:auto;overscroll-behavior:contain;
+ --rmk-top-gap:max(8px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px));
+ --rmk-edge:max(8px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));
+ position:fixed;top:calc(var(--rmk-view-top,0px) + var(--rmk-top-gap));bottom:auto;
+ margin:0 auto;left:0;right:0;width:min(520px,calc(100% - 2 * var(--rmk-edge)));
+ max-height:calc(var(--rmk-visible,100vh) - var(--rmk-top-gap) - 8px);
+ border-radius:16px;padding:12px 14px;overflow:auto;overscroll-behavior:contain;
 }
+.rmk-sheet .rmk-foot{position:sticky;bottom:0;background:var(--background-primary)}
 .rmk-touch-quote{border-left:3px solid var(--text-accent);padding-left:9px;margin:0 0 12px;font-size:14px;line-height:1.45;max-height:3em;overflow:auto;color:var(--text-muted);overflow-wrap:anywhere}
 .rmk-sheet .rmk-picker,body.is-mobile .rmk-compose .rmk-picker{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));justify-items:center;gap:4px;padding:4px}
 .rmk-sheet .rmk-picker button.readmark-dot,body.is-mobile .rmk-picker button.readmark-dot{width:min(100%,36px);height:auto;aspect-ratio:1}
 .rmk-sheet .rmk-foot button,body.is-mobile .rmk-compose .rmk-foot button{min-width:72px;height:42px;font-size:15px}
 .readmark-toolbar.rmk-sheet textarea.rmk-input{font-size:16px;min-height:52px;height:72px}
+/* Keep the input and actions together when the keyboard leaves little space. */
+.readmark-toolbar.rmk-sheet.rmk-compact{padding:6px 10px}
+.rmk-sheet.rmk-compact .rmk-touch-quote{max-height:1.45em;margin-bottom:4px}
+.rmk-sheet.rmk-compact .rmk-compose{gap:5px}
+.rmk-sheet.rmk-compact .rmk-picker button.readmark-dot{width:min(100%,28px)}
+.readmark-toolbar.rmk-sheet.rmk-compact textarea.rmk-input{height:44px;min-height:44px;resize:none}
+.rmk-sheet.rmk-compact .rmk-foot button{height:38px}
 body.is-mobile .rmk-card .rmk-row button{min-width:36px;height:36px}
 .rmk-overlay{z-index:3;position:fixed;pointer-events:none;overflow:hidden}
 .rmk-overlay span{position:absolute;pointer-events:none;background:var(--rmk-accent);opacity:.38;border-radius:2px}

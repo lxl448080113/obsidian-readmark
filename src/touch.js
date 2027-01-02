@@ -44,15 +44,17 @@ class TouchSelection {
     const w = this.win,
       view = w.visualViewport;
     const height = view?.height || w.innerHeight || 640;
-    const inset = Math.max(
-      0,
-      (w.innerHeight || height) - height - (view?.offsetTop || 0),
-    );
-    element.style.setProperty("--rmk-keyboard", inset + "px");
-    element.style.setProperty(
-      "--rmk-visible",
-      Math.max(80, height - 18) + "px",
-    );
+    const top = Math.max(0, view?.offsetTop || 0);
+    if (this.host.bar) {
+      // The IME can cover the WebView without resizing it. Anchor the
+      // composer to the visible top, even when no keyboard inset is reported.
+      element.style.setProperty("--rmk-view-top", top + "px");
+      element.style.setProperty("--rmk-visible", height + "px");
+      element.classList.toggle("rmk-compact", height <= 440);
+    } else {
+      const inset = Math.max(0, (w.innerHeight || height) - height - top);
+      element.style.setProperty("--rmk-keyboard", inset + "px");
+    }
   }
   reset() {
     clearTimeout(this.timer);
