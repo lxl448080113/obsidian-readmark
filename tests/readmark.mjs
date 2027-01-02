@@ -1392,7 +1392,11 @@ await test("设置面板限制一到七色、改序、设置默认、持久化�
   assert.deepEqual(storage.colors, ["pink"]);
   await pick("sky");
   await get(".rmk-sky .rmk-default").onclick();
-  await get(".rmk-sky .rmk-arrow").onclick();
+  await get(".rmk-sky .rmk-grip").onkeydown({
+    key: "ArrowUp",
+    preventDefault() {},
+    stopPropagation() {},
+  });
   assert.deepEqual(storage.colors, ["sky", "pink"]);
   assert.equal(storage.defaultColor, "sky");
   await plugin.show(view, [80, 90]);
@@ -1403,6 +1407,138 @@ await test("设置面板限制一到七色、改序、设置默认、持久化�
   assert.equal(storage.colors.length, 7);
   assert.equal(storage.defaultColor, "yellow");
   assert.equal(storage.opened, true);
+  plugin.onunload();
+});
+async function dragFixture(mobile) {
+  const { plugin, v } = fixture("读书", mobile);
+  const doc = v.document,
+    writes = [];
+  let tab;
+  plugin.addSettingTab = (t) => (tab = t);
+  plugin.saveData = async (s) => writes.push(structuredClone(s));
+  await plugin.onload();
+  tab.containerEl = doc.createElement("div");
+  doc.body.appendChild(tab.containerEl);
+  tab.display();
+  const rows = () =>
+    Array.from(tab.containerEl.querySelectorAll(".rmk-order-line"));
+  const grip = (i) => rows()[i].querySelector(".rmk-grip");
+  function send(kind, index, options = {}) {
+    const e = new doc.defaultView.Event(kind, {
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.assign(e, {
+      pointerId: 5,
+      button: 0,
+      pointerType: mobile ? "touch" : "mouse",
+      clientY: 22 + 44 * index,
+      ...options,
+    });
+    if (kind === "pointerdown") {
+      rows().forEach(
+        (r, i) =>
+          (r.getBoundingClientRect = () => ({ top: i * 44, height: 44 })),
+      );
+      tab.containerEl.querySelector(".rmk-order").getBoundingClientRect =
+        () => ({ top: 0 });
+      grip(index).dispatchEvent(e);
+    } else doc.dispatchEvent(e);
+  }
+  return { plugin, tab, writes, rows, grip, send };
+}
+for (const mobile of [false, true]) {
+  await test(
+    (mobile ? "触屏" : "鼠标") +
+      " · 颜色可跨行拖动，松手才保存，默认色和其他颜色相对顺序不变",
+    async () => {
+      const { plugin, tab, writes, rows, grip, send } =
+        await dragFixture(mobile);
+      const before = [...plugin.settings.colors];
+      assert.equal(rows().length, 7);
+      assert.equal(tab.containerEl.querySelectorAll(".rmk-grip").length, 7);
+      send("pointerdown", 2);
+      send("pointermove", 6);
+      assert.equal(writes.length, 0);
+      assert.ok(rows()[2].classList.contains("rmk-dragging"));
+      send("pointerup", 6);
+      await plugin.settingsWrite;
+      const order = [...before];
+      order.push(order.splice(2, 1)[0]);
+      assert.deepEqual(writes[0].colors, order);
+      assert.equal(writes[0].defaultColor, "yellow");
+      assert.equal(writes.length, 1);
+      tab.display();
+      assert.equal(
+        grip(6).parentElement.querySelector(".rmk-expand").textContent,
+        "黄色",
+      );
+      send("pointerdown", 6);
+      send("pointermove", -1);
+      send("pointerup", -1);
+      await plugin.settingsWrite;
+      assert.deepEqual(plugin.settings.colors, [
+        "yellow",
+        ...order.slice(0, -1),
+      ]);
+      assert.equal(writes.length, 2);
+      plugin.onunload();
+    },
+  );
+}
+await test("点击、拖回、取消、失焦和退出设置都不改动排序", async () => {
+  const { plugin, tab, writes, rows, send, grip } = await dragFixture(true);
+  const doc = tab.containerEl.ownerDocument;
+  for (const end of [
+    "click",
+    "return",
+    "pointercancel",
+    "Escape",
+    "blur",
+    "hide",
+    "lost",
+  ]) {
+    send("pointerdown", 0);
+    if (end !== "click") send("pointermove", 4);
+    if (end === "return") send("pointermove", 0);
+    if (end === "pointercancel") send("pointercancel", 4);
+    if (end === "Escape") send("keydown", 4, { key: "Escape" });
+    if (end === "blur")
+      doc.defaultView.dispatchEvent(new doc.defaultView.Event("blur"));
+    if (end === "hide") tab.hide();
+    if (end === "lost")
+      grip(0).dispatchEvent(
+        Object.assign(new doc.defaultView.Event("lostpointercapture"), {
+          pointerId: 5,
+        }),
+      );
+    send("pointerup", end === "return" ? 0 : 4);
+    await plugin.settingsWrite;
+    assert.equal(writes.length, 0, end);
+    assert.ok(!tab.cancelDrag);
+    assert.ok(
+      rows().every(
+        (r) => !r.style.transform && !r.classList.contains("rmk-dragging"),
+      ),
+    );
+  }
+  plugin.onunload();
+});
+await test("仅手柄开始拖动，忽略右键和第二根手指，仅剩一色隐藏手柄", async () => {
+  const { plugin, tab, writes, send, rows } = await dragFixture(true);
+  send("pointerdown", 0, { button: 2 });
+  send("pointerdown", 0, { isPrimary: false });
+  assert.ok(!tab.cancelDrag);
+  send("pointerdown", 0);
+  send("pointermove", 5, { pointerId: 7 });
+  send("pointerup", 5, { pointerId: 7 });
+  assert.ok(tab.cancelDrag);
+  send("pointerup", 0);
+  assert.equal(writes.length, 0);
+  for (const c of plugin.settings.colors.slice(1))
+    await tab.containerEl.querySelector('[data-color="' + c + '"]').onclick();
+  assert.equal(rows().length, 1);
+  assert.equal(tab.containerEl.querySelectorAll(".rmk-grip").length, 0);
   plugin.onunload();
 });
 await test("隐藏的旧颜色仍能编辑并保留原色", async () => {

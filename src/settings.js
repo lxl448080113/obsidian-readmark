@@ -4,7 +4,11 @@ class ReadMarkSettings extends (PluginSettingTab || class {}) {
     super(host.app, host);
     this.host = host;
   }
+  hide() {
+    this.cancelDrag?.();
+  }
   display() {
+    this.cancelDrag?.();
     const host = this.host,
       root = this.containerEl;
     root.replaceChildren();
@@ -33,6 +37,7 @@ class ReadMarkSettings extends (PluginSettingTab || class {}) {
     const props = ui(page, "section", "rmk-props");
     const panels = [colors, props];
     const select = (i) => {
+      this.cancelDrag?.();
       this.active = i;
       panels.forEach((p, j) => {
         p.hidden = i !== j;
@@ -91,7 +96,9 @@ class ReadMarkSettings extends (PluginSettingTab || class {}) {
       hint = ui(colors, "div", "rmk-help");
     hint.setAttribute("role", "status");
     const selected = ui(colors, "div", "rmk-order");
+    const tab = this;
     function paint() {
+      tab.cancelDrag?.();
       const list = draft.colors;
       count.textContent = list.length + " / 7";
       hint.textContent =
@@ -135,7 +142,7 @@ class ReadMarkSettings extends (PluginSettingTab || class {}) {
       heading(
         selected,
         "显示顺序与默认色",
-        "选中默认色后，新批注会优先使用该颜色。",
+        "拖动右侧三横线排序，松开后自动保存。",
       );
       for (const [i, c] of list.entries()) {
         const name = PALETTE[c][0],
@@ -155,22 +162,39 @@ class ReadMarkSettings extends (PluginSettingTab || class {}) {
           "rmk-default",
         );
         mark.setAttribute("aria-pressed", String(isDefault));
-        for (const dir of [-1, 1]) {
-          const j = i + dir;
-          const arrow = button(
-            row,
-            dir < 0 ? "↑" : "↓",
-            (dir < 0 ? "上移" : "下移") + " · " + name,
-            () => {
-              if (j < 0 || j >= list.length) return;
-              [list[i], list[j]] = [list[j], list[i]];
-              paint();
-              return save();
-            },
-            "rmk-arrow",
-          );
-          arrow.disabled = j < 0 || j >= list.length;
-        }
+        if (list.length === 1) continue;
+        const grip = button(
+          row,
+          "",
+          "拖动排序 · " + name + "，第 " + (i + 1) + " 位",
+          null,
+          "rmk-grip",
+        );
+        grip.title = "拖动排序，也可使用上下方向键";
+        grip.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown");
+        const reorder = (to, keyboard = false) => {
+          if (to === i || to < 0 || to >= list.length || list !== draft.colors)
+            return;
+          const next = [...list];
+          next.splice(i, 1);
+          next.splice(to, 0, c);
+          draft.colors = next;
+          paint();
+          if (keyboard)
+            selected.querySelector(".rmk-" + c + " .rmk-grip")?.focus();
+          return save();
+        };
+        grip.addEventListener("pointerdown", (e) =>
+          startColorDrag(tab, selected, grip, i, e, reorder),
+        );
+        grip.oncontextmenu = (e) => e.preventDefault();
+        grip.onkeydown = (e) => {
+          if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (!tab.cancelDrag)
+            return reorder(i + (e.key === "ArrowUp" ? -1 : 1), true);
+        };
       }
     }
     button(
@@ -324,7 +348,7 @@ class ReadMarkSettings extends (PluginSettingTab || class {}) {
               draw();
               return save();
             },
-            "rmk-arrow",
+            "rmk-remove-field",
           );
         else ui(row, "span");
       });
@@ -333,4 +357,133 @@ class ReadMarkSettings extends (PluginSettingTab || class {}) {
     draw();
     preview();
   }
+}
+
+// Keep the DOM and the persisted palette stable until the pointer is released.
+function startColorDrag(tab, container, handle, from, down, commit) {
+  if (tab.cancelDrag || down.button !== 0 || down.isPrimary === false) return;
+  const rows = Array.from(container.querySelectorAll(".rmk-order-line"));
+  if (rows.length < 2) return;
+  const doc = handle.ownerDocument,
+    win = doc.defaultView;
+  const id = down.pointerId;
+  const boxes = rows.map((row) => row.getBoundingClientRect());
+  const centers = boxes.map((b) => b.top + b.height / 2);
+  const top = container.getBoundingClientRect().top;
+  const row = rows[from];
+  let y = down.clientY,
+    to = from,
+    moved = false,
+    frame;
+  // The settings pane can be shorter than seven rows on phones.
+  let pane = container.parentElement;
+  while (
+    pane &&
+    !(
+      pane.scrollHeight > pane.clientHeight &&
+      /auto|scroll/.test(win.getComputedStyle(pane).overflowY)
+    )
+  )
+    pane = pane.parentElement;
+
+  function preview() {
+    const shift = top - container.getBoundingClientRect().top;
+    const center = Math.max(
+      centers[0],
+      Math.min(
+        centers[centers.length - 1],
+        centers[from] + y - down.clientY + shift,
+      ),
+    );
+    to = centers.reduce(
+      (best, c, i) =>
+        Math.abs(c - center) < Math.abs(centers[best] - center) ? i : best,
+      from,
+    );
+    rows.forEach((r, i) => {
+      const dy =
+        i === from
+          ? center - centers[from]
+          : i > from && i <= to
+            ? -boxes[from].height
+            : i < from && i >= to
+              ? boxes[from].height
+              : 0;
+      r.style.transform = "translateY(" + dy + "px)";
+    });
+  }
+  function scrollEdge() {
+    frame = null;
+    if (!pane || !moved) return;
+    const edge = pane.getBoundingClientRect();
+    const speed = y < edge.top + 32 ? -7 : y > edge.bottom - 32 ? 7 : 0;
+    if (
+      !speed ||
+      (speed < 0 && to === 0) ||
+      (speed > 0 && to === rows.length - 1)
+    )
+      return;
+    const before = pane.scrollTop;
+    pane.scrollTop += speed;
+    if (pane.scrollTop !== before) {
+      preview();
+      frame = win.requestAnimationFrame(scrollEdge);
+    }
+  }
+  function move(e) {
+    if (e.pointerId !== id) return;
+    y = e.clientY;
+    if (!moved && Math.abs(y - down.clientY) < 4) return;
+    if (!moved) {
+      moved = true;
+      row.classList.add("rmk-dragging");
+    }
+    preview();
+    if (pane && frame == null) frame = win.requestAnimationFrame(scrollEdge);
+  }
+  function stop() {
+    tab.cancelDrag = null;
+    doc.removeEventListener("pointermove", move, true);
+    doc.removeEventListener("pointerup", drop, true);
+    doc.removeEventListener("pointercancel", cancel, true);
+    doc.removeEventListener("keydown", escape, true);
+    win.removeEventListener("blur", stop);
+    handle.removeEventListener("lostpointercapture", cancel);
+    if (frame != null) win.cancelAnimationFrame(frame);
+    if (handle.hasPointerCapture?.(id)) handle.releasePointerCapture(id);
+    row.classList.remove("rmk-dragging");
+    rows.forEach((r) => r.style.removeProperty("transform"));
+  }
+  function cancel(e) {
+    if (e.pointerId === id) stop();
+  }
+  function escape(e) {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    e.preventDefault();
+    stop();
+  }
+  function drop(e) {
+    if (e.pointerId !== id) return;
+    if (moved) {
+      y = e.clientY;
+      preview();
+    }
+    stop();
+    if (moved && to !== from) commit(to);
+  }
+  down.preventDefault();
+  down.stopPropagation();
+  tab.cancelDrag = stop;
+  try {
+    handle.setPointerCapture?.(id);
+  } catch {
+    /* Document listeners also cover uncaptured events. */
+  }
+  handle.addEventListener("lostpointercapture", cancel);
+  doc.addEventListener("pointermove", move, true);
+  doc.addEventListener("pointerup", drop, true);
+  doc.addEventListener("pointercancel", cancel, true);
+  doc.addEventListener("keydown", escape, true);
+  win.addEventListener("blur", stop);
 }

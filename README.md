@@ -2,7 +2,7 @@
 
 Highlight a passage in Obsidian and write down the thought it sparked. ReadMark shows the same highlights in Live Preview and Reading view, and saves your comments in a separate Markdown note. It leaves the source text untouched.
 
-**0.6.1 touch prototype · Obsidian 1.16.2 or later · Chinese interface**
+**0.6.2 touch prototype · Obsidian 1.16.2 or later · Chinese interface**
 [中文说明](#中文说明)
 
 ## Mobile trial
@@ -18,7 +18,7 @@ Use a separate test vault. Native iOS and Android testing is still pending. Long
 
 ## Settings
 
-Open Settings → ReadMark. Pick one to seven of twenty colors, reorder them and select a default. Hiding a color leaves all existing annotations intact. Older builds (0.4.1 or earlier) cannot read annotations using the thirteen new colors. Upgrade the plugin on all devices before using new colors in a shared vault.
+Open Settings → ReadMark. Pick one to seven of twenty colors, drag the three-line handles to reorder them and select a default. You can also focus a handle and use the up and down arrow keys. Hiding a color leaves all existing annotations intact. Older builds (0.4.1 or earlier) cannot read annotations using the thirteen new colors. Upgrade the plugin on all devices before using new colors in a shared vault.
 
 Configure the field names, types and values for **new** annotation notes in 笔记属性. The live preview supports title, source link, current date and time, and folder variables. Renaming tags or aliases removes the special behavior of these Obsidian keys. A type controls how the value is written in Markdown. Vault-wide property types remain unchanged.
 
@@ -49,7 +49,7 @@ Use the bundled test vault or a fresh copy of its plugin folder. Place `main.js`
 
 第一次保存时，行间会在原文旁边创建一篇独立笔记。例如，给 `读书笔记.md` 画线后，会多出 `读书笔记-批注.md`。它通过「上级概念」链接原文。可以在「整篇思考」里自由书写，请保留插件管理区内的定位信息。删除批注文件会丢失其中的批注，下次保存时会重新建一个空白文件并写入新批注。插件只在本地处理笔记，不改写原文。分享或同步文件夹时，请留意批注文件也包含摘录、上下文和个人想法。
 
-**设置**　在「设置 → ReadMark」选择 1 至 7 种常用色，设置默认颜色或用上下箭头排序。配置新批注笔记的属性时，可以修改字段名、类型和默认值，添加自定义属性并预览。旧文件不会因为设置变化而重写。类型只决定写入格式，不会更改全库的属性类型。
+**设置**　在「设置 → ReadMark」选择 1 至 7 种常用色，拖动右侧的三横线调整顺序，松开后自动保存。也可用键盘选中手柄后按上下方向键排序。调整顺序不会更改默认色。配置新批注笔记的属性时，可以修改字段名、类型和默认值，添加自定义属性并预览。旧文件不会因为设置变化而重写。类型只决定写入格式，不会更改全库的属性类型。
 
 **版本兼容**　0.4.1 及更早版本无法读取含新增颜色的批注文件。多设备共用同一库时，请先统一升级，或暂时使用原来的七色。
 
